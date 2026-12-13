@@ -1648,6 +1648,8 @@ class JellyfinServerClient(JsonServiceClient):
             "Recursive": "true",
             "Fields": "ProviderIds,ParentId,IndexNumber",
             "EnableTotalRecordCount": "true",
+            # Never let Jellyfin hide collection members behind BoxSet rows.
+            "CollapseBoxSetItems": "false",
         }
         if ids:
             params["Ids"] = ",".join(ids)
@@ -1714,6 +1716,11 @@ class JellyfinServerClient(JsonServiceClient):
                     "StartIndex": start_index,
                     "Limit": _JELLYFIN_LIBRARY_PAGE_SIZE,
                     "EnableTotalRecordCount": "true",
+                    # API-key requests have no user, so Jellyfin collapses Movie/Series
+                    # queries into BoxSets by default and hides the collection members.
+                    # A source-absence proof must see every member, so disable it and
+                    # keep rejecting any out-of-scope row a server still returns.
+                    "CollapseBoxSetItems": "false",
                 },
                 **request_kwargs,
             )
@@ -1790,6 +1797,7 @@ class JellyfinServerClient(JsonServiceClient):
                     "Fields": "ProviderIds,ParentId,IndexNumber",
                     "StartIndex": start_index,
                     "Limit": _JELLYFIN_LIBRARY_PAGE_SIZE,
+                    "CollapseBoxSetItems": "false",
                 },
                 **request_kwargs,
             )
@@ -1972,6 +1980,7 @@ class JellyfinServerClient(JsonServiceClient):
                     "EnableUserData": "false",
                     "StartIndex": start,
                     "Limit": limit,
+                    "CollapseBoxSetItems": "false",
                 },
                 headers=headers,
             )
