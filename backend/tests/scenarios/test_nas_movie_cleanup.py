@@ -87,8 +87,14 @@ def nas(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("hazard", ["torrent", "parent_scope", "hardlink", "alias", "sidecar", "missing_client"])
-async def test_nas_preview_fails_closed_for_unverified_storage(nas, hazard: str) -> None:
+@pytest.mark.parametrize(
+    "hazard", ["torrent", "parent_scope", "hardlink", "alias", "inode_alias", "sidecar", "missing_client"]
+)
+async def test_nas_preview_fails_closed_for_unverified_storage(
+    nas,
+    hazard: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     media, download, inventories, radarr, seerr, _, manual = nas
     if hazard == "torrent":
         inventories.append(("other", DownloaderContentInventory((DownloaderContentScope("B" * 40, (str(media),)),))))
@@ -102,6 +108,13 @@ async def test_nas_preview_fails_closed_for_unverified_storage(nas, hazard: str)
     elif hazard == "alias":
         download.unlink()
         download.symlink_to(media)
+    elif hazard == "inode_alias":
+        original_stat = nas_ownership._stat_on_mount
+
+        def alias_stat(path: Path, mount, device):
+            return original_stat(media if path == download else path, mount, device)
+
+        monkeypatch.setattr(nas_ownership, "_stat_on_mount", alias_stat)
     elif hazard == "sidecar":
         media.with_suffix(".unknown").write_bytes(b"unregistered data")
     else:

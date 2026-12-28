@@ -77,7 +77,13 @@ def _stat_on_mount(path: Path, mount: _Mount, device: int) -> os.stat_result:
 
 
 def _walk(
-    path: Path, mount: _Mount, device: int, visited: set[Path], *, exclusive: bool
+    path: Path,
+    mount: _Mount,
+    device: int,
+    visited: set[Path],
+    *,
+    exclusive: bool,
+    inodes: set[tuple[int, int]] | None = None,
 ) -> list[tuple[str, int, int, int, int, int]]:
     manifest: list[tuple[str, int, int, int, int, int]] = []
     pending = [path]
@@ -89,6 +95,8 @@ def _walk(
         if len(visited) > MAX_CONTENT_INVENTORY_PATHS:
             raise ValueError("The filesystem inventory exceeds the safe limit.")
         info = _stat_on_mount(item, mount, device)
+        if inodes is not None:
+            inodes.add((info.st_dev, info.st_ino))
         if stat.S_ISDIR(info.st_mode):
             with os.scandir(item) as entries:
                 for entry in entries:
@@ -158,12 +166,28 @@ class NasMovieOwnership:
         if not inventories or len({client_id for client_id, _ in inventories}) != len(inventories):
             raise ValueError("The downloader fleet inventory is incomplete.")
 
+        target_inode = folder.stat().st_ino
+        ancestor_inodes = {
+            ancestor.stat().st_ino
+            for ancestor in folder.parents
+            if ancestor != mount.path and ancestor.is_relative_to(mount.path)
+        }
+
         def check_disjoint(raw: str) -> Path:
             candidate = _path(raw)
             if not candidate.is_relative_to(mount.path) or _overlaps(folder, candidate):
                 raise ValueError("A downstream storage path overlaps the target or has an unverified namespace.")
             if candidate.resolve(strict=False) != candidate:
                 raise ValueError("A downstream storage path contains an alias.")
+            for path in (candidate, *candidate.parents):
+                if path == mount.path:
+                    break
+                try:
+                    inode = _stat_on_mount(path, mount, device).st_ino
+                except FileNotFoundError:
+                    continue
+                if inode == target_inode or (path == candidate and inode in ancestor_inodes):
+                    raise ValueError("A downstream storage path shares the target's physical directory.")
             return candidate
 
         for other_path in other_paths:
@@ -178,9 +202,12 @@ class NasMovieOwnership:
                 torrent_paths.update(check_disjoint(path) for path in scope.paths)
 
         checked_paths: set[Path] = set()
+        torrent_inodes: set[tuple[int, int]] = set()
         for path in sorted(torrent_paths):
-            _walk(path, mount, device, checked_paths, exclusive=False)
+            _walk(path, mount, device, checked_paths, exclusive=False, inodes=torrent_inodes)
         target_files = _walk(folder, mount, device, set(), exclusive=True)
+        if any((dev, ino) in torrent_inodes for _, _, dev, ino, *_ in target_files):
+            raise ValueError("A torrent uses an object in the movie folder.")
         current_files = {folder / relative for relative, mode, *_ in target_files if stat.S_ISREG(mode)}
         recorded_files = {_path(path) for path in expected_files}
         if not current_files or len(recorded_files) != len(expected_files) or current_files != recorded_files:

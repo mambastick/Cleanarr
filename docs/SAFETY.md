@@ -129,8 +129,8 @@ This flow currently requires a shared path namespace.
 
 The movie folder must be directly under `NAS_IMPORT_ROOT`. CleanArr compares
 every file in the folder with Radarr's list of files for the movie and checks
-content scopes, including nested files, for every enabled downloader.
-Overlaps, hardlinked target files, symlinks, nested mounts, unregistered files
+content scopes, including nested files, for every enabled downloader. It
+compares both canonical paths and filesystem object identities. Overlaps, hardlinked target files, symlinks, nested mounts, unregistered files
 and incomplete or changing evidence block deletion. A changed plan requires
 new confirmation. This flow requires single-item confirmation and is unavailable
 for batches and webhooks.
