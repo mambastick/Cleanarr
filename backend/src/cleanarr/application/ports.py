@@ -161,6 +161,9 @@ class RadarrClientPort(Protocol):
     async def list_movie_history(self, movie_id: int) -> Sequence[RadarrHistoryRecord]:
         """Return history for a single movie."""
 
+    async def list_movie_file_paths(self, movie_id: int) -> Sequence[str]:
+        """Return the exact files currently registered for this movie."""
+
     async def list_download_history(self, download_id: str) -> Sequence[RadarrHistoryRecord]:
         """Return complete bounded history for one downloader identity."""
 
@@ -172,6 +175,14 @@ class RadarrClientPort(Protocol):
         add_import_exclusion: bool,
     ) -> None:
         """Delete a movie from Radarr."""
+
+
+class NasMovieOwnershipPort(Protocol):
+    """Physical evidence for a manually selected movie outside all torrent scopes."""
+
+    async def prove(self, movie: RadarrMovie, movies: Sequence[RadarrMovie]) -> str | None: ...
+
+    async def removal_verified(self, folder: str, proof: str) -> bool: ...
 
 
 class SonarrClientPort(Protocol):

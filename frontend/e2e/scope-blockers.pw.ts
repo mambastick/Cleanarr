@@ -43,3 +43,37 @@ for (const state of [
     expect(api.count("/api/actions/delete/jobs", "POST")).toBe(0)
   })
 }
+
+for (const state of [
+  { language: "en", width: 1440, scheme: "light" },
+  { language: "ru", width: 390, scheme: "dark" },
+] as const) {
+  test(`verified NAS movie explains its scope before confirmation: ${state.language}`, async ({ page }) => {
+    const ru = state.language === "ru"
+    await page.setViewportSize({ width: state.width, height: 900 })
+    await page.emulateMedia({ colorScheme: state.scheme })
+    const config = clone(runtimeConfig); config.general.ui_language = state.language; config.general.dry_run = false
+    const plan = {
+      item_type: "Movie", item_id: "fixture-movie", name: "Fixture Movie", status: "success",
+      fingerprint: {}, actions: [
+        { system: "radarr", action: "delete_movie", status: "dry_run", reason: null, message: "Private message", details: { nas_ownership_proof: "internal-proof", title: "Fixture Movie" } },
+        { system: "seerr", action: "delete_media", status: "dry_run", reason: null, message: "Private message", details: {} },
+      ],
+    }
+    const api = await boot(page, {
+      config, movies: [fixtureMovie],
+      handlers: [(request) => request.pathname === "/api/actions/delete/preview"
+        ? { body: { generated_at: "2026-12-28T00:00:00Z", plan_hash: "nas-test-preview", plan } }
+        : undefined],
+    })
+    await navButton(page, ru ? "Библиотека" : "Library").click()
+    await page.getByRole("button", { name: ru ? "Проверить план удаления: Fixture Movie" : "Review deletion plan: Fixture Movie" }).click()
+    const dialog = page.getByRole("dialog")
+    await expect(dialog.getByText(ru ? /раздачи и их данные сохранятся/i : /torrent entries and data are kept/i)).toBeVisible()
+    await expect(dialog.getByRole("button", { name: ru ? "Удалить" : "Delete", exact: true })).toBeEnabled()
+    await expect(dialog.getByText(/internal-proof|private message/i)).toHaveCount(0)
+    await page.keyboard.press("Escape")
+    await expect(dialog).toBeHidden()
+    expect(api.count("/api/actions/delete/jobs", "POST")).toBe(0)
+  })
+}

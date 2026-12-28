@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 
 from cleanarr.application.ports import (
     DownloaderClientPort,
+    NasMovieOwnershipPort,
     RadarrClientPort,
     RetentionRecorderPort,
     SeerrClientPort,
@@ -110,7 +111,7 @@ class BaseDeletionStrategy(ABC):
         mutation: Mutation,
         reason: FailureReason | None = None,
         **details: object,
-    ) -> None:
+    ) -> bool:
         if self._dry_run:
             collector.add(
                 system,
@@ -120,7 +121,7 @@ class BaseDeletionStrategy(ABC):
                 reason=reason,
                 **details,
             )
-            return
+            return True
 
         try:
             await mutation()
@@ -161,6 +162,8 @@ class BaseDeletionStrategy(ABC):
             )
         else:
             collector.add(system, action, ActionStatus.DELETED, message, reason=reason, **details)
+            return True
+        return False
 
     async def _cleanup_hashes(
         self,
@@ -435,6 +438,7 @@ class BaseDeletionStrategy(ABC):
         *,
         media_type: str,
         collector: ActionCollector,
+        allow_absent: bool = False,
     ) -> SeerrMedia | None:
         media_items = await self._read_seerr(collector, "resolve_media", self._seerr.list_media)
         if media_items is None:
@@ -446,6 +450,14 @@ class BaseDeletionStrategy(ABC):
 
         if decision.candidate is not None:
             return decision.candidate
+
+        if (
+            allow_absent
+            and decision.reason is FailureReason.NO_MATCH
+            and (event.fingerprint.tmdb_id is not None or event.fingerprint.imdb_id)
+        ):
+            collector.add("seerr", "resolve_media", ActionStatus.ALREADY_ABSENT, "No matching Seerr media exists.")
+            return None
 
         collector.add(
             "seerr",
@@ -460,8 +472,12 @@ class BaseDeletionStrategy(ABC):
         self,
         event: MediaDeletionEvent,
         collector: ActionCollector,
+        *,
+        allow_absent: bool = False,
     ) -> None:
-        media = await self._resolve_seerr_media(event, media_type="movie", collector=collector)
+        media = await self._resolve_seerr_media(
+            event, media_type="movie", collector=collector, allow_absent=allow_absent
+        )
         if media is None:
             return
 
@@ -708,6 +724,7 @@ class MovieDeletionStrategy(BaseDeletionStrategy):
         seerr: SeerrClientPort,
         downloader: DownloaderClientPort,
         retention: RetentionRecorderPort | None = None,
+        nas_ownership: NasMovieOwnershipPort | None = None,
         retention_thresholds: Mapping[str, tuple[float | None, int | None]] | None = None,
     ) -> None:
         super().__init__(
@@ -719,7 +736,64 @@ class MovieDeletionStrategy(BaseDeletionStrategy):
             retention_thresholds=retention_thresholds,
         )
         self._radarr = radarr
+        self._nas_ownership = nas_ownership
         self._resolver = StrictMovieResolver()
+
+    async def _handle_nas_movie(
+        self,
+        event: MediaDeletionEvent,
+        collector: ActionCollector,
+        movie: RadarrMovie | None,
+        movies: Sequence[RadarrMovie],
+    ) -> ProcessingResult:
+        verifier = self._nas_ownership
+        evidence = await verifier.prove(movie, movies) if verifier is not None and movie is not None else None
+        if (
+            evidence is None
+            or (event.manual_nas_proof is None and not self._dry_run)
+            or (event.manual_nas_proof is not None and event.manual_nas_proof != evidence)
+            or movie is None
+            or verifier is None
+        ):
+            collector.add(
+                "radarr",
+                "verify_download_ownership",
+                ActionStatus.SKIPPED,
+                "The shared NAS inventory did not confirm this movie folder is isolated from downloads.",
+                reason=FailureReason.OWNERSHIP_UNVERIFIABLE,
+            )
+            return collector.build()
+
+        removed = await self._run_mutation(
+            collector,
+            system="radarr",
+            action="delete_movie",
+            message="Remove the verified movie and its files through Radarr without changing any torrent.",
+            mutation=bind_async(self._radarr.delete_movie, movie.id, delete_files=True, add_import_exclusion=False),
+            movie_id=movie.id,
+            title=movie.title,
+            path=movie.path,
+            radarr_instance_id=movie.service_id,
+            radarr_instance_name=movie.service_name,
+            nas_ownership_proof=evidence,
+        )
+        if not removed:
+            return collector.build()
+        if not self._dry_run and (
+            not await verifier.removal_verified(movie.path, evidence)
+            or any(candidate.id == movie.id for candidate in await self._radarr.list_movies())
+        ):
+            collector.add(
+                "radarr",
+                "verify_movie_removal",
+                ActionStatus.FAILED,
+                "Radarr accepted deletion but the NAS folder could not be verified absent. Seerr was kept.",
+                reason=FailureReason.DOWNSTREAM_ERROR,
+            )
+            return collector.build()
+
+        await self._cleanup_seerr_movie(event, collector, allow_absent=True)
+        return collector.build()
 
     async def _movie_hashes_exclusive(
         self,
@@ -817,6 +891,8 @@ class MovieDeletionStrategy(BaseDeletionStrategy):
         movies = list(await self._radarr.list_movies())
         decision = self._resolver.resolve(event.fingerprint, movies)
         movie = decision.candidate
+        if movie is None and event.manual_nas_proof is not None:
+            return await self._handle_nas_movie(event, collector, None, movies)
         if movie is None:
             collector.add(
                 "radarr",
@@ -832,6 +908,14 @@ class MovieDeletionStrategy(BaseDeletionStrategy):
                 for record in history_records
                 if record.event_type == "grabbed" and record.download_id
             }
+            if event.manual_nas_proof is not None or (
+                self._nas_ownership is not None
+                and event.item_id == f"manual:radarr:{movie.id}"
+                and event.fingerprint.path_namespace == "arr"
+                and not hashes
+            ):
+                has_download_evidence = any(record.download_id for record in history_records)
+                return await self._handle_nas_movie(event, collector, None if has_download_evidence else movie, movies)
             downloader_ready = await self._movie_hashes_exclusive(collector, movie.id, movies, hashes)
             if downloader_ready:
                 downloader_ready = await self._cleanup_hashes(collector, hashes, event=event)
@@ -1211,11 +1295,13 @@ class DeletionStrategyFactory:
         seerr: SeerrClientPort,
         downloader: DownloaderClientPort,
         retention: RetentionRecorderPort | None = None,
+        nas_ownership: NasMovieOwnershipPort | None = None,
         retention_thresholds: Mapping[str, tuple[float | None, int | None]] | None = None,
     ) -> None:
         self._dry_run = dry_run
         self._logger = logger
         self._radarr = radarr
+        self._nas_ownership = nas_ownership
         self._sonarr = sonarr
         self._seerr = seerr
         self._downloader = downloader
@@ -1236,6 +1322,7 @@ class DeletionStrategyFactory:
                 dry_run=effective_dry_run,
                 logger=self._logger,
                 radarr=self._radarr,
+                nas_ownership=self._nas_ownership,
                 seerr=self._seerr,
                 downloader=self._downloader,
                 retention=self._retention,

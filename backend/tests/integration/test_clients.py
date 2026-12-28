@@ -1520,3 +1520,22 @@ async def test_jellyfin_targeted_lookup_accepts_equivalent_uuid_spelling() -> No
     finally:
         await client.close()
     assert [(item.id, item.tvdb_id) for item in items] == [(requested_id, 100)]
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_radarr_movie_file_inventory_is_scoped_to_the_requested_movie() -> None:
+    route = respx.get("http://radarr/api/v3/moviefile").mock(
+        side_effect=[
+            httpx.Response(200, json=[{"movieId": 7, "path": "/nfs/imported/Film/Film.mkv"}]),
+            httpx.Response(200, json=[{"movieId": 8, "path": "/nfs/imported/Other/Other.mkv"}]),
+        ]
+    )
+    client = RadarrClient(base_url="http://radarr/api/v3", api_key="key", timeout_seconds=5)
+    try:
+        assert await client.list_movie_file_paths(7) == ("/nfs/imported/Film/Film.mkv",)
+        assert route.calls[0].request.url.params["movieId"] == "7"
+        with pytest.raises(ExternalServiceError, match="unverified movie file data"):
+            await client.list_movie_file_paths(7)
+    finally:
+        await client.close()

@@ -97,6 +97,7 @@ class MediaDeletionEvent:
     episode_number: int | None = None
     episode_end_number: int | None = None
     occurred_at: datetime | None = None
+    manual_nas_proof: str | None = None
 
     @property
     def is_item_deleted(self) -> bool:

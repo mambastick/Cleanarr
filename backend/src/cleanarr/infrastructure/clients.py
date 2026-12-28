@@ -471,6 +471,8 @@ class RadarrClient(JsonServiceClient):
 
     async def list_movies(self) -> Sequence[RadarrMovie]:
         payload = await self._request("GET", "/movie")
+        if not isinstance(payload, list):
+            raise ExternalServiceError("radarr", "Radarr returned an invalid movie catalogue.")
         return [
             RadarrMovie(
                 id=item["id"],
@@ -544,6 +546,17 @@ class RadarrClient(JsonServiceClient):
             )
             for item in records
         ]
+
+    async def list_movie_file_paths(self, movie_id: int) -> Sequence[str]:
+        payload = await self._request("GET", "/moviefile", params={"movieId": movie_id})
+        if not isinstance(payload, list) or len(payload) > MAX_CONTENT_INVENTORY_SCOPES:
+            raise ExternalServiceError("radarr", "Radarr returned an invalid movie file list.")
+        paths: list[str] = []
+        for item in payload:
+            if not isinstance(item, dict) or item.get("movieId") != movie_id or not isinstance(item.get("path"), str):
+                raise ExternalServiceError("radarr", "Radarr returned unverified movie file data.")
+            paths.append(item["path"])
+        return tuple(paths)
 
     async def list_download_history(self, download_id: str) -> Sequence[RadarrHistoryRecord]:
         """Return complete, bounded history selected by Radarr's downloadId filter."""
@@ -654,6 +667,9 @@ class NullRadarrClient:
     async def list_movie_history(self, movie_id: int) -> Sequence[RadarrHistoryRecord]:
         return []
 
+    async def list_movie_file_paths(self, movie_id: int) -> Sequence[str]:
+        return ()
+
     async def list_download_history(self, download_id: str) -> Sequence[RadarrHistoryRecord]:
         return []
 
@@ -707,6 +723,8 @@ class SonarrClient(JsonServiceClient):
 
     async def list_series(self) -> Sequence[SonarrSeries]:
         payload = await self._request("GET", "/series")
+        if not isinstance(payload, list):
+            raise ExternalServiceError("sonarr", "Sonarr returned an invalid series catalogue.")
         return [
             SonarrSeries(
                 id=item["id"],

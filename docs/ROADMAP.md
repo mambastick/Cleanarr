@@ -660,8 +660,11 @@ update this roadmap explicitly.
 Season and episode webhooks resolve the exact Jellyfin parent series for
 downstream matching and safely skip incomplete event scopes. qBittorrent
 Windows path handling is bounded to one downloader and one drive namespace.
-The safety guard continues to require Arr download-history evidence before
-torrent-dependent deletion, and missing history has its own reason code.
+Torrent-dependent deletion continues to require Arr download-history evidence.
+For #60, an opt-in manual single-movie flow can prove the Radarr folder is
+independent of all current downloader scopes using a verified shared read-only
+NFS namespace. Radarr deletion and physical absence must be verified before
+Seerr cleanup. Incomplete evidence retains the existing block.
 
 ## Release branches
 

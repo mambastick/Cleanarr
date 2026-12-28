@@ -9,7 +9,11 @@ from collections.abc import Callable, Sequence
 from math import isqrt
 from typing import Protocol
 
-from cleanarr.application.deletion_jobs import _SAFE_RETAINED_SKIP_REASONS, DeletionProgressReporter
+from cleanarr.application.deletion_jobs import (
+    _SAFE_RETAINED_SKIP_REASONS,
+    DeletionProgressReporter,
+    nas_ownership_proof,
+)
 from cleanarr.application.deletion_models import ManualDeleteJobPhase, ManualDeleteRequest, ProcessingResultResponse
 from cleanarr.application.library_identity import matching_jellyfin_items, matching_jellyfin_seasons
 from cleanarr.application.ports import RadarrClientPort, SonarrClientPort
@@ -321,7 +325,7 @@ class ManualDeletionService:
 
         strategy = self._strategy_factory().for_item_type(event.item_type, dry_run=True)
         result = await strategy.handle(event)
-        if payload.jellyfin_item_id:
+        if payload.jellyfin_item_id and nas_ownership_proof(result) is None:
             blocked = _source_cleanup_blocked(result)
             result = with_jellyfin_action(
                 result,
@@ -374,8 +378,9 @@ class ManualDeletionService:
         with observe_actions(report_action):
             result = await strategy.handle(event)
 
+        jellyfin_item_id = payload.jellyfin_item_id if event.manual_nas_proof is None else None
         source_cleanup_blocked = _source_cleanup_blocked(result)
-        if payload.jellyfin_item_id and source_cleanup_blocked:
+        if jellyfin_item_id and source_cleanup_blocked:
             result = with_jellyfin_action(
                 result,
                 ActionResult(
@@ -384,10 +389,10 @@ class ManualDeletionService:
                     status=ActionStatus.SKIPPED,
                     message="Kept the Jellyfin item because downstream cleanup is blocked.",
                     reason=FailureReason.DOWNSTREAM_ERROR,
-                    details={"jellyfin_item_id": payload.jellyfin_item_id},
+                    details={"jellyfin_item_id": jellyfin_item_id},
                 ),
             )
-        elif payload.jellyfin_item_id and self._is_dry_run():
+        elif jellyfin_item_id and self._is_dry_run():
             result = with_jellyfin_action(
                 result,
                 ActionResult(
@@ -395,10 +400,10 @@ class ManualDeletionService:
                     action="delete_item",
                     status=ActionStatus.DRY_RUN,
                     message="Would remove the selected item from Jellyfin after downstream cleanup succeeds.",
-                    details={"jellyfin_item_id": payload.jellyfin_item_id},
+                    details={"jellyfin_item_id": jellyfin_item_id},
                 ),
             )
-        elif payload.jellyfin_item_id and result.status is OverallStatus.PARTIAL_FAILURE:
+        elif jellyfin_item_id and result.status is OverallStatus.PARTIAL_FAILURE:
             result = with_jellyfin_action(
                 result,
                 ActionResult(
@@ -407,13 +412,13 @@ class ManualDeletionService:
                     status=ActionStatus.SKIPPED,
                     message="Kept the Jellyfin item because downstream cleanup did not finish safely.",
                     reason=FailureReason.DOWNSTREAM_ERROR,
-                    details={"jellyfin_item_id": payload.jellyfin_item_id},
+                    details={"jellyfin_item_id": jellyfin_item_id},
                 ),
             )
-        elif payload.jellyfin_item_id:
+        elif jellyfin_item_id:
             report(ManualDeleteJobPhase.JELLYFIN, 92, "Removing the item from Jellyfin.", item_name)
             try:
-                await self._jellyfin().delete_item(payload.jellyfin_item_id)
+                await self._jellyfin().delete_item(jellyfin_item_id)
             except Exception as exc:  # noqa: BLE001
                 _logger.warning("Failed to delete a Jellyfin item after cascade deletion: %s", type(exc).__name__)
                 result = with_jellyfin_action(
@@ -424,7 +429,7 @@ class ManualDeletionService:
                         status=ActionStatus.FAILED,
                         message="Could not remove the selected item from Jellyfin.",
                         reason=FailureReason.DOWNSTREAM_ERROR,
-                        details={"jellyfin_item_id": payload.jellyfin_item_id, "error": str(exc)},
+                        details={"jellyfin_item_id": jellyfin_item_id, "error": str(exc)},
                     ),
                 )
             else:
@@ -435,7 +440,7 @@ class ManualDeletionService:
                         action="delete_item",
                         status=ActionStatus.DELETED,
                         message="Removed the selected item from Jellyfin.",
-                        details={"jellyfin_item_id": payload.jellyfin_item_id},
+                        details={"jellyfin_item_id": jellyfin_item_id},
                     ),
                 )
         else:

@@ -31,7 +31,7 @@ The operation fails closed and records a structured skip when, for example:
 
 - provider identifiers conflict, or trusted Arr-derived paths conflict;
 - multiple Arr instances can own the same event without a unique resolution;
-- Arr history does not prove the download hash;
+- Arr history does not prove the download hash and the verified NFS import flow cannot establish independent ownership;
 - a torrent/file spans material outside the requested movie, series, season,
   or episode range;
 - paths are shared, a torrent is a pack, or cross-seeded content cannot be
@@ -116,6 +116,31 @@ nonempty base path strictly below its live
 `directory.default` root; root/no-subdirectory and paths outside that root are
 blocked for that rTorrent target rather than recursively removed by a directory
 fallback. They do not invalidate an otherwise complete outside-root inventory.
+
+
+## Manual deletion of an independent NFS movie
+
+The optional #60 flow applies to a single Radarr movie. Set `NAS_IMPORT_ROOT`
+to a dedicated manual-import directory inside an NFS export mounted read-only
+in CleanArr. Verify at deployment that Radarr, Sonarr, every enabled
+downloader and CleanArr see the same export at identical absolute POSIX paths.
+CleanArr checks its local NFS mount and visibility of the reported paths.
+This flow currently requires a shared path namespace.
+
+The movie folder must be directly under `NAS_IMPORT_ROOT`. CleanArr compares
+every file in the folder with Radarr's list of files for the movie and checks
+content scopes, including nested files, for every enabled downloader.
+Overlaps, hardlinked target files, symlinks, nested mounts, unregistered files
+and incomplete or changing evidence block deletion. A changed plan requires
+new confirmation. This flow requires single-item confirmation and is unavailable
+for batches and webhooks.
+
+After normal preview confirmation, CleanArr verifies the evidence again,
+deletes through Radarr, and checks that both the movie record and folder are
+absent before cleaning up Seerr. The plan leaves torrent entries and any
+separate Jellyfin record alone. To roll back, unset `NAS_IMPORT_ROOT` and
+restart CleanArr. The setting is deployment-only and leaves the database and
+stored configuration schemas as they are.
 
 ## Preflight and mutation order
 

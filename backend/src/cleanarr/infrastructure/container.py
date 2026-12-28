@@ -37,6 +37,7 @@ from cleanarr.infrastructure.downloaders import (
     MultiDownloaderClient,
 )
 from cleanarr.infrastructure.logging import configure_logging
+from cleanarr.infrastructure.nas_ownership import NasMovieOwnership
 from cleanarr.infrastructure.retention_repository import SqliteRetentionRepository
 from cleanarr.infrastructure.routers import MultiRadarrClient, MultiSonarrClient, RadarrTarget, SonarrTarget
 from cleanarr.infrastructure.settings import Settings
@@ -271,6 +272,16 @@ class ServiceContainer:
             service.id: (service.min_seed_ratio, service.min_seed_time_minutes) for service in active_downloaders
         }
 
+        nas_ownership = (
+            NasMovieOwnership(
+                settings.nas_import_root,
+                radarr=radarr,
+                sonarr=sonarr,
+                read_inventories=downloader.verified_content_inventories,
+            )
+            if settings.nas_import_root and isinstance(downloader, MultiDownloaderClient)
+            else None
+        )
         strategy_factory = DeletionStrategyFactory(
             dry_run=general.dry_run,
             logger=logger,
@@ -280,6 +291,7 @@ class ServiceContainer:
             downloader=downloader,
             retention=retention_repository,
             retention_thresholds=retention_thresholds,
+            nas_ownership=nas_ownership,
         )
         return ServiceRuntime(
             config=config,
