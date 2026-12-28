@@ -191,4 +191,6 @@ async def test_boxset_rows_still_fail_closed_when_server_ignores_collapse_flag()
 
     assert result.status.value == "partial_failure"
     assert result.actions[0].reason is FailureReason.SOURCE_UNVERIFIABLE
+    assert result.actions[0].details["lookup_stage"] == "provider_catalogue"
+    assert "out-of-scope" in result.actions[0].details["error"]
     assert factory.strategy.calls == []

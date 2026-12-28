@@ -16,6 +16,7 @@ for (const state of [
     const config = clone(runtimeConfig); config.general.ui_language = state.language; config.general.dry_run = false
     const plan = { item_type: "Movie", item_id: "synthetic", name: "Fixture Movie", display_name: "Fixture Movie", correlation_id: "synthetic", status: "partial_failure", fingerprint: {}, season_number: null, episode_number: null, episode_end_number: null, actions: [
       { system: "qbittorrent", action: "delete_hash", status: "skipped", reason: "sibling_scope_unknown", message: "PRIVATE", details: { torrent_name: "Fixture target", hash: "A".repeat(40), blocking_torrents: [{ downloader_id: "fixture-client", hash: "B".repeat(40), torrent_name: "Fixture unverified sibling", url: "PRIVATE" }] } },
+      { system: "downloader", action: "delete_hashes", status: "skipped", reason: "missing_download_history", message: "PRIVATE", details: {} },
       { system: "rtorrent", action: "delete_hash", status: "skipped", reason: "torrent_closed", message: "PRIVATE", details: { torrent_name: "Fixture closed torrent", hash: "C".repeat(40) } },
     ] }
     const api = await boot(page, { config, movies: [fixtureMovie], handlers: [(request) => request.pathname === "/api/actions/delete/preview" ? { body: { generated_at: "2026-10-14T00:00:00Z", plan_hash: "synthetic-blocked", plan } } : undefined] })
@@ -27,6 +28,7 @@ for (const state of [
     await expect(dialog.getByRole("button", { name: ru ? "Отмена" : "Cancel", exact: true })).toBeFocused()
     await expect(dialog.getByText(ru ? /неполные сведения о файлах/ : /incomplete file metadata/)).toBeVisible()
     await expect(dialog.getByText(`Fixture unverified sibling · ${ru ? "Клиент" : "Client"} fixture-client`, { exact: true })).toBeVisible()
+    await expect(dialog.getByText(ru ? /в истории Arr нет хеша/i : /Arr history has no download hash/)).toBeVisible()
     await expect(dialog.getByText(ru ? /Откройте или возобновите/ : /Open or resume it in rTorrent/)).toBeVisible()
     await expect(dialog.getByRole("button", { name: ru ? "Удалить" : "Delete", exact: true })).toBeDisabled()
     expect(await page.locator("html").evaluate((node) => node.classList.contains("dark"))).toBe(state.scheme === "dark")

@@ -126,5 +126,5 @@ Issues #42–#52 добавляют protocol-tested проверки data scopes
 (retention в migration 7, structured job errors в migration 8).
 Опубликованная выше version matrix — историческое evidence, а не сертификация
 candidate. Перед release нужны свежие real-service и latest-stable upgrade
-rehearsals. Ограничения POSIX path/aliases, root rTorrent и bounded fingerprint
+rehearsals. Ограничения для путей и алиасов, root rTorrent и bounded fingerprint
 fallback Jellyfin описаны в Safety.

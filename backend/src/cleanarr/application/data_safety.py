@@ -7,7 +7,7 @@ import posixpath
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from pathlib import PurePosixPath
+from pathlib import PurePosixPath, PureWindowsPath
 from typing import Protocol, cast
 
 from cleanarr.domain import ContentScopeBlocker, DownloaderContentInventory, DownloaderContentScope
@@ -37,17 +37,36 @@ class ContentSafetyAssessment:
     inventories: tuple[tuple[str, DownloaderContentInventory], ...] = field(default=(), repr=False)
 
 
-def validate_scope_path(value: object, *, minimum_parts: int = 3) -> str | None:
-    """Accept only an absolute, normalized POSIX path with a bounded root."""
+def validate_scope_path(value: object, *, minimum_parts: int = 3, allow_windows: bool = False) -> str | None:
+    """Accept a bounded absolute path in the caller's supported namespace."""
 
     if not isinstance(value, str) or not value or len(value) > 4096 or not value.isprintable() or "\x00" in value:
         return None
+    if allow_windows and re.match(r"^[A-Za-z]:[\\/]", value):
+        return _windows_scope_path(value, minimum_parts)
     if "://" in value or "\\" in value or value.startswith("//"):
         return None
     path = PurePosixPath(value)
     if not path.is_absolute() or ".." in path.parts or len(path.parts) < minimum_parts:
         return None
     return str(path)
+
+
+def _windows_scope_path(value: str, minimum_parts: int) -> str | None:
+    # DOS aliases, device names and stream syntax do not identify unique files.
+    if not value.isascii() or ":" in value[2:] or any(char in value for char in '<>|?*"~'):
+        return None
+    parts = re.split(r"[\\/]", value[3:])
+    if any(not part or part.endswith((" ", ".")) or PureWindowsPath(part).is_reserved() for part in parts):
+        return None
+    if len(parts) + 1 < minimum_parts:
+        return None
+    return str(PureWindowsPath(value))
+
+
+def _scope_contains(parent: str, path: str) -> bool:
+    separator = "/" if parent.startswith("/") else "\\"
+    return path == parent or path.startswith(parent + separator)
 
 
 def join_scope_path(root: object, relative: object, *, minimum_root_parts: int = 3) -> str | None:
@@ -68,7 +87,7 @@ def join_scope_path(root: object, relative: object, *, minimum_root_parts: int =
 def scope_paths_overlap(left: str, right: str) -> bool:
     """Return whether two exact files or directory scopes overlap."""
 
-    return left == right or left.startswith(f"{right}/") or right.startswith(f"{left}/")
+    return _scope_contains(left, right) or _scope_contains(right, left)
 
 
 def assess_content_inventory(
@@ -84,6 +103,7 @@ def assess_content_inventory(
     path_owners: dict[str, set[tuple[str, str, frozenset[str], bool, str | None, str | None]]] = {}
     seen: set[tuple[str, str]] = set()
     total_paths = 0
+    namespaces: set[str] = set()
     observed: set[tuple[str, str]] = set()
     uncertain: set[tuple[str, str]] = set()
     scope_paths: list[tuple[str, str, tuple[str, ...], str | None]] = []
@@ -122,7 +142,7 @@ def assess_content_inventory(
             if any((client_id, alias) in seen for alias in alias_set):
                 return ContentSafetyAssessment(complete=False)
             seen.update((client_id, alias) for alias in alias_set)
-            if any(validate_scope_path(path, minimum_parts=2) != path for path in scope.paths):
+            if any(validate_scope_path(path, minimum_parts=2, allow_windows=True) != path for path in scope.paths):
                 return ContentSafetyAssessment(complete=False)
             total_paths += len(scope.paths)
             if total_paths > MAX_CONTENT_INVENTORY_PATHS:
@@ -135,7 +155,10 @@ def assess_content_inventory(
                 if scope.uncertainty_code is not None:
                     uncertainty_codes.extend((client_id, alias, scope.uncertainty_code) for alias in alias_set)
             for path in scope.paths:
-                path_owners.setdefault(path, set()).add(
+                is_posix = path.startswith("/")
+                namespaces.add("/" if is_posix else path[:2].lower())
+                overlap_key = path if is_posix else path.lower()
+                path_owners.setdefault(overlap_key, set()).add(
                     (
                         client_id,
                         scope.info_hash,
@@ -146,11 +169,17 @@ def assess_content_inventory(
                     )
                 )
 
+    # A drive letter alone cannot prove how multiple clients or drives map to physical storage.
+    windows_namespace = bool(namespaces - {"/"})
+    if windows_namespace and (len(inventories) != 1 or len(namespaces) != 1):
+        return ContentSafetyAssessment(complete=False)
+
     conflicts: set[tuple[str, str]] = set()
     active: list[tuple[str, set[tuple[str, str, frozenset[str], bool, str | None, str | None]]]] = []
     sibling_scope_blockers: dict[tuple[str, str], set[ContentScopeBlocker]] = {}
-    for path in sorted(path_owners, key=lambda value: PurePosixPath(value).parts):
-        while active and not (path == active[-1][0] or path.startswith(f"{active[-1][0]}/")):
+    path_type = PureWindowsPath if windows_namespace else PurePosixPath
+    for path in sorted(path_owners, key=lambda value: path_type(value).parts):
+        while active and not _scope_contains(active[-1][0], path):
             active.pop()
         owners: set[tuple[str, str, frozenset[str], bool, str | None, str | None]] = set(path_owners[path])
         for _ancestor, ancestor_owners in active:
@@ -324,6 +353,7 @@ def content_scope_matches(
     path: str,
     *,
     exact: bool = False,
+    allow_windows: bool = False,
 ) -> bool:
     """Check that fresh destructive metadata remains within its inventory snapshot."""
 
@@ -331,7 +361,7 @@ def content_scope_matches(
         return False
     if (client_id, info_hash) in assessment.uncertain:
         return False
-    normalized_path = validate_scope_path(path, minimum_parts=2)
+    normalized_path = validate_scope_path(path, minimum_parts=2, allow_windows=allow_windows)
     if normalized_path is None:
         return False
     recorded = [
@@ -344,10 +374,7 @@ def content_scope_matches(
     snapshot_paths = recorded[0]
     if exact:
         return snapshot_paths == (normalized_path,)
-    return bool(snapshot_paths) and all(
-        snapshot_path == normalized_path or snapshot_path.startswith(f"{normalized_path}/")
-        for snapshot_path in snapshot_paths
-    )
+    return bool(snapshot_paths) and all(_scope_contains(normalized_path, path) for path in snapshot_paths)
 
 
 async def read_content_inventory(client: object) -> DownloaderContentInventory | None:

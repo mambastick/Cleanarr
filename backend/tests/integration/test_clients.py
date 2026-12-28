@@ -1465,3 +1465,58 @@ async def test_qbittorrent_queued_states_are_not_misclassified_as_seeding_or_dow
         await client.close()
 
     assert [torrent.state for torrent in listing.torrents] == [TorrentState.QUEUED, TorrentState.QUEUED]
+
+
+@pytest.mark.asyncio
+@respx.mock
+@pytest.mark.parametrize(
+    ("other_path", "expected_reason"),
+    [
+        (r"G:\Downloads\Other\Movie.mkv", None),
+        (r"g:\downloads\MOVIE\movie.mkv", "shared_path"),
+        (r"H:\Downloads\Other\Movie.mkv", "ownership_unverifiable"),
+        ("/downloads/Other/Movie.mkv", "ownership_unverifiable"),
+        (r"G:\Downloads\..\Other\Movie.mkv", "ownership_unverifiable"),
+        (r"G:\Downloads\MOVIE~1\movie.mkv", "ownership_unverifiable"),
+        (r"G:\Downloads\Other\Movie.mkv:stream", "ownership_unverifiable"),
+        (r"\\server\share\Movie.mkv", "ownership_unverifiable"),
+    ],
+)
+async def test_qbittorrent_windows_ownership_preview(
+    other_path: str,
+    expected_reason: str | None,
+) -> None:
+    respx.post("http://qbt/api/v2/auth/login").respond(text="Ok.")
+    respx.get("http://qbt/api/v2/torrents/info").respond(
+        json=[
+            {"hash": "A" * 40, "name": "Target", "content_path": r"G:\Downloads\Movie"},
+            {"hash": "B" * 40, "name": "Other", "content_path": other_path},
+        ],
+    )
+    delete_route = respx.post("http://qbt/api/v2/torrents/delete").respond(status_code=200)
+    client = QbittorrentClient(base_url="http://qbt", username="user", password="pass", timeout_seconds=5)
+    try:
+        result = (await client.delete_hashes(["A" * 40], delete_files=True, dry_run=True))[0]
+    finally:
+        await client.close()
+    assert not delete_route.called
+    assert result.skip_reason == expected_reason
+    assert result.delete_files is (expected_reason is None)
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_jellyfin_targeted_lookup_accepts_equivalent_uuid_spelling() -> None:
+    requested_id = "70d6e5ba-3694-55f6-d993-d07d615671c1"
+    respx.get("http://jellyfin/Items").respond(
+        json={
+            "Items": [{"Id": requested_id.replace("-", ""), "Type": "Series", "ProviderIds": {"Tvdb": "100"}}],
+            "TotalRecordCount": 1,
+        },
+    )
+    client = JellyfinServerClient(base_url="http://jellyfin", api_key="key", timeout_seconds=5)
+    try:
+        items = await client.find_items(ids=[requested_id], include_types=["Series"])
+    finally:
+        await client.close()
+    assert [(item.id, item.tvdb_id) for item in items] == [(requested_id, 100)]

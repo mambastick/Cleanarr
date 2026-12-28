@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import logging
+from dataclasses import replace
+
 from cleanarr.application.ports import JellyfinServerClientPort
 from cleanarr.application.results import ActionCollector
 from cleanarr.application.strategies import DeletionStrategyFactory
@@ -10,11 +13,16 @@ from cleanarr.domain import (
     AuthenticationError,
     ExternalServiceError,
     FailureReason,
+    ItemType,
     JellyfinItem,
     MediaDeletionEvent,
+    MediaFingerprint,
     OverallStatus,
     ProcessingResult,
 )
+from cleanarr.redaction import redact_sensitive_text
+
+_logger = logging.getLogger(__name__)
 
 
 class CascadeDeletionService:
@@ -46,13 +54,45 @@ class CascadeDeletionService:
                 correlation_id=result.correlation_id,
             )
 
+        partial_series = event.item_type in {ItemType.SEASON, ItemType.EPISODE}
+        if partial_series and (
+            event.season_number is None
+            or event.season_number < 0
+            or (event.item_type is ItemType.EPISODE and (event.episode_number is None or event.episode_number < 0))
+        ):
+            collector = ActionCollector(event)
+            collector.add(
+                "webhook",
+                "verify_event_scope",
+                ActionStatus.SKIPPED,
+                "Jellyfin did not supply a valid season or episode number. No cleanup was performed.",
+                reason=FailureReason.SOURCE_SCOPE_INCOMPLETE,
+            )
+            return collector.build()
+
         source_guard_result = await self._confirm_source_absent(event)
         if source_guard_result is not None:
             return source_guard_result
 
+        strategy_event = event
+        if partial_series:
+            fingerprint = await self._series_fingerprint(event.series_id) if event.series_id != event.item_id else None
+            if fingerprint is None:
+                collector = ActionCollector(event)
+                collector.add(
+                    "jellyfin",
+                    "verify_source_parent",
+                    ActionStatus.SKIPPED,
+                    "Could not resolve the parent series in Jellyfin. No cleanup was performed.",
+                    reason=FailureReason.SOURCE_PARENT_UNVERIFIABLE,
+                )
+                return collector.build()
+            strategy_event = replace(event, fingerprint=fingerprint)
+
         strategy = self._strategy_factory.for_item_type(event.item_type)
         try:
-            return await strategy.handle(event)
+            result = await strategy.handle(strategy_event)
+            return replace(result, event=event) if partial_series else result
         except ExternalServiceError as exc:
             collector = ActionCollector(event)
             collector.add(
@@ -74,12 +114,28 @@ class CascadeDeletionService:
                 correlation_id=result.correlation_id,
             )
 
+    async def _series_fingerprint(self, series_id: str | None) -> MediaFingerprint | None:
+        if not series_id or self._jellyfin is None:
+            return None
+        try:
+            items = await self._jellyfin.find_items(ids=[series_id], include_types=[ItemType.SERIES.value])
+        except ExternalServiceError as exc:
+            _logger.warning("Jellyfin parent series lookup failed: %s", redact_sensitive_text(exc.message))
+            return None
+        if len(items) != 1 or items[0].id != series_id or items[0].type != ItemType.SERIES:
+            return None
+        parent = items[0]
+        if not (parent.tvdb_id or parent.tmdb_id or parent.imdb_id):
+            return None
+        return MediaFingerprint(tvdb_id=parent.tvdb_id, tmdb_id=parent.tmdb_id, imdb_id=parent.imdb_id)
+
     async def _confirm_source_absent(self, event: MediaDeletionEvent) -> ProcessingResult | None:
         """Fail closed unless Jellyfin verifies the source item is absent."""
 
         if self._jellyfin is None:
             return self._source_unverifiable(event, "Jellyfin is not configured; source absence cannot be verified.")
 
+        lookup_stage = "item_id"
         try:
             items = await self._jellyfin.find_items(
                 ids=[event.item_id],
@@ -88,6 +144,7 @@ class CascadeDeletionService:
             if not any(self._matches_event(event, item) for item in items):
                 provider_ids = self._provider_ids(event)
                 if provider_ids:
+                    lookup_stage = "provider_catalogue"
                     items = await self._jellyfin.find_items(
                         provider_ids=provider_ids,
                         include_types=[event.item_type.value],
@@ -96,12 +153,15 @@ class CascadeDeletionService:
                         return self._source_unverifiable(
                             event,
                             "Jellyfin returned provider lookup data that did not match the deletion event.",
+                            lookup_stage=lookup_stage,
                         )
         except Exception as exc:  # noqa: BLE001
             return self._source_unverifiable(
                 event,
                 "Could not confirm that the item is absent from Jellyfin; cascade deletion was blocked.",
-                error=str(exc),
+                lookup_stage=lookup_stage,
+                error_type=type(exc).__name__,
+                error=redact_sensitive_text(exc.message) if isinstance(exc, ExternalServiceError) else None,
             )
 
         current_item = next((item for item in items if self._matches_event(event, item)), None)
@@ -142,17 +202,23 @@ class CascadeDeletionService:
     def _source_unverifiable(
         event: MediaDeletionEvent,
         message: str,
-        *,
-        error: str | None = None,
+        **details: object,
     ) -> ProcessingResult:
         collector = ActionCollector(event)
+        _logger.warning(
+            "%s Lookup stage: %s. Error: %s.",
+            message,
+            details.get("lookup_stage", "configuration"),
+            details.get("error") or details.get("error_type", "none"),
+            extra={"system": "jellyfin", "action": "confirm_deletion", "correlation_id": collector.correlation_id},
+        )
         collector.add(
             "jellyfin",
             "confirm_deletion",
             ActionStatus.FAILED,
             message,
             reason=FailureReason.SOURCE_UNVERIFIABLE,
-            **({"error": error} if error is not None else {}),
+            **details,
         )
         result = collector.build()
         return ProcessingResult(

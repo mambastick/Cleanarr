@@ -177,8 +177,10 @@ class BaseDeletionStrategy(ABC):
                 "downloader",
                 "delete_hashes",
                 ActionStatus.SKIPPED,
-                "No safe downloader hashes were found for deletion.",
-                reason=FailureReason.NO_MATCH,
+                "No downloader cleanup is needed for this scope."
+                if allow_empty
+                else "Arr history did not provide a download hash to verify ownership.",
+                reason=FailureReason.NO_MATCH if allow_empty else FailureReason.MISSING_DOWNLOAD_HISTORY,
             )
             return allow_empty
 

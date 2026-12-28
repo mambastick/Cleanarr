@@ -78,12 +78,18 @@ Arr path names a folder in a different namespace. Only trusted manual selections
 derived from Arr carry an internal Arr-path marker for conflict checks; inbound
 webhooks cannot set that marker. Exact-path fallback remains a weak last resort.
 
-These checks compare reported POSIX paths and exact file lists. They do not
-inspect remote inodes or resolve different bind-mount/symlink aliases. Configure
-clients with a consistent path namespace; unresolved physical aliases must be
-kept outside mutation-enabled operation. Hardlinks can retain physical bytes,
-so no reclaimed-space guarantee is made. Windows/UNC and malformed paths are
-unknown. rTorrent reads `d.multicall2` and `download_list` with explicit target
+These checks compare reported paths and exact file lists. They cannot inspect
+remote inodes or resolve bind mounts, symlinks or Windows junctions. Keep
+unresolved physical aliases outside mutation-enabled operation. Hardlinks can
+retain physical bytes, so reclaimed space is unknown.
+
+A single qBittorrent downloader can report absolute Windows drive paths with
+ASCII names in one drive namespace. Overlap checks ignore letter case, while
+fresh target validation requires the same normalized spelling. UNC paths,
+DOS aliases, malformed paths, mixed drive or POSIX/Windows namespaces, and
+Windows inventories combined with other downloaders fail closed.
+
+rTorrent reads `d.multicall2` and `download_list` with explicit target
 `""` and view `main`, plus `directory.default`, within the existing 20,000-scope
 bound. Both normalized hash sets must agree, including every sibling; invalid
 IDs, duplicate IDs or mismatches fail closed. A base path equal to the default
