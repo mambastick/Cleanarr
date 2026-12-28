@@ -37,10 +37,10 @@ The dev server proxies `/api` to `http://localhost:8000` by default.
 
 ## How to contribute
 
-1. **Fork** the repository and create a branch from `main`
+1. **Fork** the repository and create a working branch from the target `release/vX.Y.Z`
 2. **Make your changes** — keep commits focused and atomic
 3. **Test** your changes manually against real services where possible
-4. **Open a Pull Request** against `main` with a clear description of what and why
+4. **Open a Pull Request** against the target `release/vX.Y.Z` with a clear description of what and why
 
 ## Commit style
 
@@ -75,4 +75,5 @@ Please make sure `tsc --noEmit` passes before opening a PR.
 
 ## Releases
 
+Develop each version on `release/vX.Y.Z`. Update `main` from that branch after publication.
 Every release must include Russian and English notes. Native `.deb` and `.rpm` packages are built for `amd64` and `arm64` from the same tag as the container image. Follow [the release guide](docs/RELEASING.md).

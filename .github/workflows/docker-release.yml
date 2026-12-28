@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Existing release tag, for example v0.2.10
+        description: Existing release tag, also select this tag as the workflow ref
         required: true
         type: string
       publish:
@@ -16,24 +16,16 @@ on:
         default: false
         type: boolean
 
+concurrency:
+  group: cleanarr-release-publication
+  queue: max
+
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
   NFPM_VERSION: v2.47.0
 
 jobs:
-  quality-gate:
-    name: Required quality gates
-    uses: ./.github/workflows/quality.yml
-    permissions:
-      contents: read
-
-  compatibility-gate:
-    name: Required compatibility gate
-    uses: ./.github/workflows/compatibility.yml
-    permissions:
-      contents: read
-
   validate-release:
     name: Validate release metadata
     runs-on: ubuntu-24.04
@@ -46,21 +38,37 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
-      - name: Validate version and bilingual notes
+      - name: Validate release ref, version and bilingual notes
         id: release
         shell: bash
+        env:
+          REQUESTED_RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
             release_tag="${GITHUB_REF_NAME}"
           else
-            release_tag="${{ inputs.release_tag }}"
+            release_tag="${REQUESTED_RELEASE_TAG}"
           fi
-          version="${release_tag#v}"
-          if [[ ! "${release_tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
-            echo "Invalid release tag: ${release_tag}" >&2
+          if [[ ! "${release_tag}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Expected a release tag in the form vX.Y.Z." >&2
             exit 1
           fi
+          if [[ "${GITHUB_REF}" != "refs/tags/${release_tag}" ]]; then
+            echo "Select the release tag as the workflow ref." >&2
+            exit 1
+          fi
+          if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
+            release_branch="refs/heads/release/${release_tag}"
+            git fetch --no-tags origin "${release_branch}"
+            if [[ "$(git rev-parse HEAD)" != "$(git rev-parse FETCH_HEAD)" ]]; then
+              echo "The release tag must point to the tip of ${release_branch}." >&2
+              exit 1
+            fi
+          fi
+          version="${release_tag#v}"
 
           project_version=$(python3 -c 'import pathlib,tomllib; print(tomllib.loads(pathlib.Path("backend/pyproject.toml").read_text())["project"]["version"])')
           app_version=$(sed -n 's/.*FastAPI(title="CleanArr", version="\([^"]*\)".*/\1/p' backend/src/cleanarr/api/app.py | head -n 1)
@@ -76,6 +84,26 @@ jobs:
 
           echo "release-tag=${release_tag}" >> "${GITHUB_OUTPUT}"
           echo "package-version=${version}" >> "${GITHUB_OUTPUT}"
+
+      - name: Check latest stable release ancestry
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/ci/check-release-ancestry.sh
+
+  quality-gate:
+    name: Required quality gates
+    needs: validate-release
+    uses: ./.github/workflows/quality.yml
+    permissions:
+      contents: read
+
+  compatibility-gate:
+    name: Required compatibility gate
+    needs: validate-release
+    uses: ./.github/workflows/compatibility.yml
+    permissions:
+      contents: read
 
   build-and-push:
     needs:
@@ -93,6 +121,13 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Check latest stable release ancestry
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/ci/check-release-ancestry.sh
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v4
@@ -257,6 +292,20 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Verify publication source
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
+            bash scripts/ci/check-release-ancestry.sh
+          else
+            gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${RELEASE_TAG}" |
+              jq -e '.draft == false and .published_at != null' >/dev/null
+          fi
 
       - name: Download native packages
         uses: actions/download-artifact@v8
@@ -293,9 +342,13 @@ jobs:
             gh release edit "${RELEASE_TAG}" \
               --title "CleanArr ${PACKAGE_VERSION}" \
               --notes-file "${notes_file}"
-          else
+          elif [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
             gh release create "${RELEASE_TAG}" \
+              --verify-tag \
               --title "CleanArr ${PACKAGE_VERSION}" \
               --notes-file "${notes_file}"
+          else
+            echo "Manual recovery requires an existing published GitHub Release." >&2
+            exit 1
           fi
           gh release upload "${RELEASE_TAG}" release-assets/* --clobber
