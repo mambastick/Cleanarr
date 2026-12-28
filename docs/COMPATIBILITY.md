@@ -64,9 +64,11 @@ database/config schema migration, retained configuration, and retained activity
 history. The v1.1.0 path additionally restores the automatic schema-v3 sidecar
 created before the candidate writes configuration schema 4 or database schema 8.
 
-The gate also rehearses `v2.0.3 -> candidate -> restored v2.0.3` and the latest
-stable `v2.0.4 -> candidate -> restored v2.0.4` using their digest-pinned
-published images, seeded configuration/activity and a verified backup. The
+The gate also rehearses upgrade and rollback from v2.0.3, v2.0.4 and
+v2.1.0 using their digest-pinned published images, seeded configuration and
+activity, and a verified backup. For the v2.1.1 candidate, v2.1.0 is the
+latest stable source and already uses database schema 8 and configuration
+schema 4. The
 candidate must reach database schema 8 with retention and job error-code
 storage, retain configuration schema 4, and restore the matching older database
 for rollback. Older binaries are never run against the upgraded database.
