@@ -24,6 +24,7 @@ const ACTION_LABELS: Record<string, readonly [string, string]> = {
   delete_hashes: ["Find related torrents", "Поиск связанных торрентов"],
   delete_hash: ["Remove torrent", "Удаление торрента"],
   delete_movie: ["Remove movie", "Удаление фильма"],
+  verify_episode_removal: ["Verify episode file removal", "Проверка удаления файлов эпизодов"],
   verify_movie_removal: ["Verify movie folder removal", "Проверка удаления папки фильма"],
   delete_series: ["Remove series", "Удаление сериала"],
   delete_season_scope: ["Check season files", "Проверка файлов сезона"],

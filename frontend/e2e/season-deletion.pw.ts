@@ -16,9 +16,14 @@ for (const scenario of [
     config.general.dry_run = scenario.dryRun
     const ru = scenario.language === "ru"
     const series = { ...fixtureSeries, seasons: [fixtureSeries.seasons[0], { ...fixtureSeries.seasons[0], season_number: 2, jellyfin_season_id: "fixture-season-2" }] }
+    const plan = scenario.dryRun ? {
+      ...safePlan,
+      actions: [{ system: "sonarr", action: "delete_episode_file", status: "dry_run", reason: null,
+        message: "Private detail", details: { episode_file_id: 201, nas_ownership_proof: "internal-proof" } }],
+    } : safePlan
     let submits = 0
     const api = await boot(page, { config, series: [series], handlers: [
-      (request) => request.pathname === "/api/actions/delete/preview" ? { body: { generated_at: "2026-01-01T00:00:00Z", plan_hash: "season-plan", plan: { ...safePlan, item_type: "Season", season_number: 2 } } } : undefined,
+      (request) => request.pathname === "/api/actions/delete/preview" ? { body: { generated_at: "2026-01-01T00:00:00Z", plan_hash: "season-plan", plan: { ...plan, item_type: "Season", season_number: 2 } } } : undefined,
       (request) => {
         if (request.pathname !== "/api/actions/delete/jobs" || request.method !== "POST") return undefined
         submits += 1
@@ -39,6 +44,10 @@ for (const scenario of [
     await expect(dialog).toBeVisible()
     const cancel = dialog.getByRole("button", { name: ru ? "Отмена" : "Cancel" })
     await expect(cancel).toBeFocused()
+    if (scenario.dryRun) {
+      await expect(dialog.getByText(ru ? /раздачи и их данные сохранятся/i : /torrent entries and data are kept/i)).toBeVisible()
+      await expect(dialog.getByText(/internal-proof|Private detail/i)).toHaveCount(0)
+    }
     const preview = JSON.parse(api.last("/api/actions/delete/preview")?.body ?? "{}")
     expect(preview).toMatchObject({ item_type: "Season", season_number: 2, sonarr_series_id: 201, jellyfin_item_id: "fixture-season-2", library_resource_id: "library-v1:sonarr:fixture:201" })
     expect(api.count("/api/actions/delete/jobs", "POST")).toBe(0)

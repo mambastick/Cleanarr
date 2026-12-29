@@ -694,7 +694,7 @@ class DeletionExecutionFailure(RuntimeError):
 
 def nas_ownership_proof(plan: ProcessingResultResponse | ProcessingResult) -> str | None:
     for action in plan.actions:
-        if action.system == "radarr" and action.action == "delete_movie":
+        if (action.system, action.action) in {("radarr", "delete_movie"), ("sonarr", "delete_episode_file")}:
             proof = action.details.get("nas_ownership_proof")
             if isinstance(proof, str) and proof:
                 return proof

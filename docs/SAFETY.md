@@ -142,6 +142,22 @@ separate Jellyfin record alone. To roll back, unset `NAS_IMPORT_ROOT` and
 restart CleanArr. The setting is deployment-only and leaves the database and
 stored configuration schemas as they are.
 
+## Manual removal of independent Sonarr season files on NFS
+
+The optional `NAS_SONARR_IMPORT_ROOT` enables the same read-only NFS namespace
+checks for a single manually selected Sonarr season with no download identity.
+The series folder must be directly inside that import root. The plan binds
+exact Sonarr episode file IDs and paths. It blocks a file referenced outside
+the selected season, a physical object found in a torrent, hardlinks, aliases,
+unregistered extra files and incomplete evidence. CleanArr targets only
+those episode files. Sonarr may remove directories that become empty
+depending on its settings.
+
+CleanArr repeats verification after confirmation. It removes individual files
+through Sonarr and verifies their absence before cleaning up Seerr. The normal
+torrent-backed workflow remains available. Unset `NAS_SONARR_IMPORT_ROOT` and
+restart to disable the optional mode.
+
 ## Preflight and mutation order
 
 Manual deletion first returns an exact plan containing the media fingerprint,

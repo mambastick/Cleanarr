@@ -14,7 +14,13 @@ from pathlib import Path
 
 from cleanarr.application.data_safety import MAX_CONTENT_INVENTORY_PATHS
 from cleanarr.application.ports import RadarrClientPort, SonarrClientPort
-from cleanarr.domain import DownloaderContentInventory, ExternalServiceError, RadarrMovie
+from cleanarr.domain import (
+    DownloaderContentInventory,
+    ExternalServiceError,
+    RadarrMovie,
+    SonarrEpisodeFile,
+    SonarrSeries,
+)
 
 _MOUNT_ESCAPE = re.compile(r"\\([0-7]{3})")
 
@@ -84,6 +90,7 @@ def _walk(
     *,
     exclusive: bool,
     inodes: set[tuple[int, int]] | None = None,
+    record: bool = False,
 ) -> list[tuple[str, int, int, int, int, int]]:
     manifest: list[tuple[str, int, int, int, int, int]] = []
     pending = [path]
@@ -105,11 +112,59 @@ def _walk(
                     pending.append(Path(entry.path))
         elif not stat.S_ISREG(info.st_mode) or (exclusive and info.st_nlink != 1):
             raise ValueError("The folder contains a shared or unrecognized filesystem object.")
-        if exclusive:
+        if exclusive or record:
             manifest.append(
                 (str(item.relative_to(path)), info.st_mode, info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns)
             )
     return sorted(manifest)
+
+
+def _torrent_inodes(
+    inventories: Sequence[tuple[str, DownloaderContentInventory]],
+    mount: _Mount,
+    device: int,
+) -> set[tuple[int, int]]:
+    if not inventories or len({name for name, _ in inventories}) != len(inventories):
+        raise ValueError("The downloader fleet inventory is incomplete.")
+    paths: set[Path] = set()
+    for _, inventory in inventories:
+        if inventory.failures:
+            raise ValueError("A downloader inventory is incomplete.")
+        for scope in inventory.scopes:
+            if scope.uncertain or (not scope.paths and not scope.empty_verified):
+                raise ValueError("A downloader has unknown content paths.")
+            paths.update(_path(path) for path in scope.paths)
+    visited: set[Path] = set()
+    inodes: set[tuple[int, int]] = set()
+    for path in sorted(paths):
+        _walk(path, mount, device, visited, exclusive=False, inodes=inodes)
+    return inodes
+
+
+async def _verify_removed(root: Path, paths: Sequence[Path], proof: str) -> bool:
+    def absent() -> bool:
+        mount = _verify_mount(root)
+        if mount.identity != proof.partition(":")[0]:
+            return False
+        for path in paths:
+            if path == root or not path.is_relative_to(root) or path.resolve(strict=False) != path:
+                return False
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                continue
+            return False
+        return True
+
+    try:
+        async with asyncio.timeout(8):
+            for _ in range(8):
+                if await asyncio.to_thread(absent):
+                    return True
+                await asyncio.sleep(0.5)
+    except (OSError, ValueError, TimeoutError):
+        pass
+    return False
 
 
 class NasMovieOwnership:
@@ -221,25 +276,126 @@ class NasMovieOwnership:
     async def removal_verified(self, folder: str, proof: str) -> bool:
         """Check physical absence through the same mounted namespace after Radarr accepts deletion."""
 
-        def absent() -> bool:
-            root = _path(self._root)
-            if _verify_mount(root).identity != proof.partition(":")[0]:
-                return False
-            path = _path(folder)
-            if path.parent != root:
-                return False
-            try:
-                path.lstat()
-            except FileNotFoundError:
-                return root.is_dir()
+        try:
+            root, path = _path(self._root), _path(folder)
+            return path.parent == root and await _verify_removed(root, (path,), proof)
+        except ValueError:
             return False
 
+
+class NasSeasonOwnership:
+    """Verify exact Sonarr episode files without authorizing the series directory."""
+
+    def __init__(
+        self,
+        root: str,
+        *,
+        radarr: RadarrClientPort,
+        read_inventories: Callable[[], Awaitable[Sequence[tuple[str, DownloaderContentInventory]]]],
+    ) -> None:
+        self._root = root
+        self._radarr = radarr
+        self._read_inventories = read_inventories
+
+    async def prove(
+        self,
+        series: SonarrSeries,
+        catalog: Sequence[SonarrSeries],
+        files: Sequence[SonarrEpisodeFile],
+        target_ids: frozenset[int],
+    ) -> str | None:
+        if sum(other.id == series.id for other in catalog) != 1:
+            return None
         try:
-            async with asyncio.timeout(8):
-                for _ in range(8):
-                    if await asyncio.to_thread(absent):
-                        return True
-                    await asyncio.sleep(0.5)
-                return False
-        except (OSError, ValueError, TimeoutError):
+            movies, inventory = await asyncio.wait_for(
+                asyncio.gather(self._radarr.list_movies(), self._read_inventories()), timeout=20
+            )
+            other_paths = [item.path for item in catalog if item.id != series.id]
+            other_paths.extend(item.path for item in movies)
+            proof = await asyncio.wait_for(
+                asyncio.to_thread(self._prove, series, other_paths, files, target_ids, inventory), timeout=15
+            )
+            fresh = await asyncio.wait_for(self._read_inventories(), timeout=15)
+            if dict(inventory) != dict(fresh):
+                return None
+            return proof
+        except (OSError, ValueError, TimeoutError, ExternalServiceError):
+            return None
+
+    def _prove(
+        self,
+        series: SonarrSeries,
+        other_paths: Sequence[str],
+        files: Sequence[SonarrEpisodeFile],
+        target_ids: frozenset[int],
+        inventories: Sequence[tuple[str, DownloaderContentInventory]],
+    ) -> str:
+        root = _path(self._root)
+        mount = _verify_mount(root)
+        device = mount.path.stat().st_dev
+        folder = _path(series.path)
+        if folder.parent != root or not stat.S_ISDIR(_stat_on_mount(folder, mount, device).st_mode):
+            raise ValueError("The series is outside the verified import root.")
+
+        folder_inode = folder.stat().st_ino
+        root_inode = root.stat().st_ino
+        for raw in other_paths:
+            other = _path(raw)
+            if not other.is_relative_to(mount.path) or _overlaps(folder, other) or other.resolve(strict=False) != other:
+                raise ValueError("Another catalogue path overlaps the series or is not verified.")
+            for path in (other, *other.parents):
+                if path == mount.path:
+                    break
+                try:
+                    inode = _stat_on_mount(path, mount, device).st_ino
+                except FileNotFoundError:
+                    continue
+                if inode == folder_inode or (path == other and inode == root_inode):
+                    raise ValueError("Another catalogue path shares the series directory.")
+
+        if not target_ids or len(files) > MAX_CONTENT_INVENTORY_PATHS or len({file.id for file in files}) != len(files):
+            raise ValueError("Sonarr did not identify unique episode files.")
+        target_files: list[tuple[int, str, int, int, int, int]] = []
+        all_inodes: set[tuple[int, int]] = set()
+        for file in files:
+            path = _path(file.path)
+            if (
+                path == folder
+                or not path.is_relative_to(folder)
+                or (file.relative_path is not None and folder / file.relative_path != path)
+            ):
+                raise ValueError("An episode path is outside the verified series directory.")
+            info = _stat_on_mount(path, mount, device)
+            identity = (info.st_dev, info.st_ino)
+            if not stat.S_ISREG(info.st_mode) or identity in all_inodes:
+                raise ValueError("Sonarr lists a shared or unrecognized physical episode file.")
+            all_inodes.add(identity)
+            if file.id in target_ids:
+                if info.st_nlink != 1:
+                    raise ValueError("A target episode file has other hardlinks.")
+                target_files.append((file.id, str(path), *identity, info.st_size, info.st_ctime_ns))
+        if {item[0] for item in target_files} != target_ids:
+            raise ValueError("Sonarr returned an incomplete target file list.")
+        if len(files) != len({file.path for file in files}):
+            raise ValueError("Sonarr returned duplicate episode paths.")
+        # Sonarr can delete registered extras and remove empty directories when
+        # deleting an episode file. Reject unknown files and shared directories.
+        manifest = _walk(folder, mount, device, set(), exclusive=False, record=True)
+        registered_paths = {file.path for file in files}
+        if {str(folder / relative) for relative, mode, *_ in manifest if stat.S_ISREG(mode)} != registered_paths:
+            raise ValueError("The series has extra files outside the registered episode inventory.")
+        inodes = _torrent_inodes(inventories, mount, device)
+        if any((dev, ino) in inodes for _, mode, dev, ino, *_ in manifest if stat.S_ISDIR(mode)):
+            raise ValueError("A torrent uses a directory Sonarr could remove.")
+        if any((dev, ino) in inodes for _, _, dev, ino, *_ in target_files):
+            raise ValueError("A torrent uses a target episode file.")
+        if _verify_mount(root) != mount:
+            raise ValueError("The NFS mount changed.")
+        material = (mount.identity, series.service_id, series.id, sorted(target_files))
+        return f"{mount.identity}:{hashlib.sha256(json.dumps(material, separators=(',', ':')).encode()).hexdigest()}"
+
+    async def removal_verified(self, paths: Sequence[str], proof: str) -> bool:
+        try:
+            return await _verify_removed(_path(self._root), tuple(_path(path) for path in paths), proof)
+        except ValueError:
             return False

@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from cleanarr.application.ports import (
     DownloaderClientPort,
     NasMovieOwnershipPort,
+    NasSeasonOwnershipPort,
     RadarrClientPort,
     RetentionRecorderPort,
     SeerrClientPort,
@@ -34,10 +35,12 @@ from cleanarr.domain import (
     RadarrMovie,
     ResourceNotFoundError,
     RetainedTorrent,
+    SafetyDecision,
     SeerrIssue,
     SeerrMedia,
     SeerrRequest,
     SonarrEpisode,
+    SonarrSeries,
 )
 from cleanarr.domain.config import TorrentRemovalPolicy
 
@@ -454,7 +457,11 @@ class BaseDeletionStrategy(ABC):
         if (
             allow_absent
             and decision.reason is FailureReason.NO_MATCH
-            and (event.fingerprint.tmdb_id is not None or event.fingerprint.imdb_id)
+            and (
+                event.fingerprint.tmdb_id is not None
+                or event.fingerprint.imdb_id
+                or (media_type == "tv" and event.fingerprint.tvdb_id is not None)
+            )
         ):
             collector.add("seerr", "resolve_media", ActionStatus.ALREADY_ABSENT, "No matching Seerr media exists.")
             return None
@@ -562,8 +569,10 @@ class BaseDeletionStrategy(ABC):
         self,
         event: MediaDeletionEvent,
         collector: ActionCollector,
+        *,
+        allow_absent: bool = False,
     ) -> None:
-        media = await self._resolve_seerr_media(event, media_type="tv", collector=collector)
+        media = await self._resolve_seerr_media(event, media_type="tv", collector=collector, allow_absent=allow_absent)
         if media is None or event.season_number is None:
             return
 
@@ -1061,6 +1070,7 @@ class SeasonDeletionStrategy(BaseDeletionStrategy):
         seerr: SeerrClientPort,
         downloader: DownloaderClientPort,
         retention: RetentionRecorderPort | None = None,
+        nas_ownership: NasSeasonOwnershipPort | None = None,
         retention_thresholds: Mapping[str, tuple[float | None, int | None]] | None = None,
     ) -> None:
         super().__init__(
@@ -1072,8 +1082,90 @@ class SeasonDeletionStrategy(BaseDeletionStrategy):
             retention_thresholds=retention_thresholds,
         )
         self._sonarr = sonarr
+        self._nas_ownership = nas_ownership
         self._resolver = StrictSeriesResolver()
         self._safety = SonarrDeletionSafetyAnalyzer()
+
+    @staticmethod
+    def _nas_season_block(collector: ActionCollector) -> None:
+        collector.add(
+            "sonarr",
+            "verify_download_ownership",
+            ActionStatus.SKIPPED,
+            "The NAS inventory could not verify exclusive ownership of the selected season files.",
+            reason=FailureReason.OWNERSHIP_UNVERIFIABLE,
+        )
+
+    async def _handle_nas_season(
+        self,
+        event: MediaDeletionEvent,
+        collector: ActionCollector,
+        series: SonarrSeries,
+        catalog: Sequence[SonarrSeries],
+        safety: SafetyDecision,
+    ) -> ProcessingResult:
+        verifier = self._nas_ownership
+        season = event.season_number
+        if verifier is None or season is None or (event.manual_nas_proof is None and not self._dry_run):
+            self._nas_season_block(collector)
+            return collector.build()
+        all_files = await self._sonarr.list_episode_files(series.id)
+        file_ids = safety.episode_file_ids_to_delete
+        files = sorted((file for file in all_files if file.id in file_ids), key=lambda file: file.id)
+        if not files or any(file.season_number != season for file in files):
+            self._nas_season_block(collector)
+            return collector.build()
+        proof = await verifier.prove(series, catalog, all_files, file_ids)
+        if proof is None or (event.manual_nas_proof is not None and proof != event.manual_nas_proof):
+            self._nas_season_block(collector)
+            return collector.build()
+
+        ids = sorted(safety.episode_ids_to_unmonitor)
+        if ids and not await self._run_mutation(
+            collector,
+            system="sonarr",
+            action="unmonitor_episodes",
+            message="Unmonitor the episodes in the verified season.",
+            mutation=bind_async(self._sonarr.unmonitor_episodes, ids),
+            episode_ids=ids,
+        ):
+            return collector.build()
+        for file in files:
+            removed = await self._run_mutation(
+                collector,
+                system="sonarr",
+                action="delete_episode_file",
+                message="Remove the verified episode file through Sonarr without changing any torrent.",
+                mutation=bind_async(self._sonarr.delete_episode_file, file.id),
+                episode_file_id=file.id,
+                path=file.path,
+                nas_ownership_proof=proof,
+            )
+            if not removed:
+                return collector.build()
+        if not self._dry_run and (
+            not await verifier.removal_verified([file.path for file in files], proof)
+            or any(file.id in file_ids for file in await self._sonarr.list_episode_files(series.id))
+        ):
+            collector.add(
+                "sonarr",
+                "verify_episode_removal",
+                ActionStatus.FAILED,
+                "Sonarr accepted deletion but the episode files could not be verified absent. Seerr was kept.",
+                reason=FailureReason.DOWNSTREAM_ERROR,
+            )
+            return collector.build()
+        if await self._run_mutation(
+            collector,
+            system="sonarr",
+            action="unmonitor_season",
+            message="Unmonitor the verified season.",
+            mutation=bind_async(self._sonarr.unmonitor_season, series.id, season),
+            series_id=series.id,
+            season_number=season,
+        ):
+            await self._cleanup_seerr_season(event, collector, allow_absent=True)
+        return collector.build()
 
     async def _handle(self, event: MediaDeletionEvent, collector: ActionCollector) -> ProcessingResult:
         series_list = list(await self._sonarr.list_series())
@@ -1081,7 +1173,7 @@ class SeasonDeletionStrategy(BaseDeletionStrategy):
         series = decision.candidate
         if series is None:
             self._record_sonarr_match_failure(collector, decision.reason)
-            if decision.reason is not FailureReason.NO_MATCH:
+            if event.manual_nas_proof is not None or decision.reason is not FailureReason.NO_MATCH:
                 return collector.build()
             await self._cleanup_seerr_season(event, collector)
             return collector.build()
@@ -1098,6 +1190,29 @@ class SeasonDeletionStrategy(BaseDeletionStrategy):
                 reason=note.reason,
                 **note.details,
             )
+
+        if event.manual_nas_proof is not None or (
+            self._nas_ownership is not None
+            and event.fingerprint.path_namespace == "arr"
+            and event.item_id == f"manual:sonarr:{series.id}:season:{event.season_number}"
+            and not safety.hashes_to_delete
+            and any(episode.episode_file_id for episode in episodes if episode.id in safety.target_episode_ids)
+        ):
+            if (
+                safety.notes
+                or any(
+                    row.download_id and (row.episode_id is None or row.episode_id in safety.target_episode_ids)
+                    for row in history_records
+                )
+                or any(
+                    bool(episode.episode_file_id) != episode.has_file
+                    for episode in episodes
+                    if episode.id in safety.target_episode_ids
+                )
+            ):
+                self._nas_season_block(collector)
+                return collector.build()
+            return await self._handle_nas_season(event, collector, series, series_list, safety)
 
         downloader_ready = await self._cleanup_hashes(
             collector,
@@ -1296,12 +1411,14 @@ class DeletionStrategyFactory:
         downloader: DownloaderClientPort,
         retention: RetentionRecorderPort | None = None,
         nas_ownership: NasMovieOwnershipPort | None = None,
+        nas_season_ownership: NasSeasonOwnershipPort | None = None,
         retention_thresholds: Mapping[str, tuple[float | None, int | None]] | None = None,
     ) -> None:
         self._dry_run = dry_run
         self._logger = logger
         self._radarr = radarr
         self._nas_ownership = nas_ownership
+        self._nas_season_ownership = nas_season_ownership
         self._sonarr = sonarr
         self._seerr = seerr
         self._downloader = downloader
@@ -1343,6 +1460,7 @@ class DeletionStrategyFactory:
                 dry_run=effective_dry_run,
                 logger=self._logger,
                 sonarr=self._sonarr,
+                nas_ownership=self._nas_season_ownership,
                 seerr=self._seerr,
                 downloader=self._downloader,
                 retention=self._retention,

@@ -666,6 +666,10 @@ independent of all current downloader scopes using a verified shared read-only
 NFS namespace. Radarr deletion and physical absence must be verified before
 Seerr cleanup. Incomplete evidence retains the existing block.
 
+For Sonarr, the optional NFS check applies to exact episode files of one
+manually selected season. Shared files and torrent overlaps block cleanup.
+Full-series, single-episode webhook and batch operations cannot use this mode.
+
 ## Release branches
 
 `main` holds the code of the latest published stable release. Each new

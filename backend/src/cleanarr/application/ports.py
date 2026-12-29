@@ -185,6 +185,20 @@ class NasMovieOwnershipPort(Protocol):
     async def removal_verified(self, folder: str, proof: str) -> bool: ...
 
 
+class NasSeasonOwnershipPort(Protocol):
+    """Physical evidence and removal verification for exact Sonarr episode files."""
+
+    async def prove(
+        self,
+        series: SonarrSeries,
+        catalog: Sequence[SonarrSeries],
+        files: Sequence[SonarrEpisodeFile],
+        target_ids: frozenset[int],
+    ) -> str | None: ...
+
+    async def removal_verified(self, paths: Sequence[str], proof: str) -> bool: ...
+
+
 class SonarrClientPort(Protocol):
     """Sonarr operations used by the application layer."""
 

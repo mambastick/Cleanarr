@@ -12,6 +12,7 @@ export const planCopy = {
     sibling_scope_unknown: "Another torrent in this data location has incomplete file metadata. Cleanup is blocked until its scope can be verified.",
     torrent_closed: "rTorrent has closed this torrent and cannot verify its removal path. Open or resume it in rTorrent, then refresh the preview.",
     torrentAndData: "Remove the torrent entry and its downloaded files.", torrentOnly: "Remove the torrent entry. This step keeps the downloaded files.", torrentUnknown: "Remove the torrent entry. The plan does not specify whether its files will be removed.",
+    nasSeasonFileEffect: "Delete this verified episode file through Sonarr. Torrent entries and data are kept.",
     nasMovieEffect: "Delete the verified movie folder through Radarr, then clean up Seerr. Torrent entries and data are kept.",
     movieEffect: "Remove the movie from Radarr and delete its media files.", seriesEffect: "Remove the entire series from Sonarr and delete its media files.", fileEffect: "Delete this episode file from disk through Sonarr.",
     requestEffect: "Delete this request from Seerr. This step does not delete files.", issueEffect: "Delete this issue from Seerr. This step does not delete files.", mediaEffect: "Delete the Seerr availability record. This step does not delete files.",
@@ -36,6 +37,7 @@ export const planCopy = {
     sibling_scope_unknown: "У другой раздачи в этой папке неполные сведения о файлах. Очистка заблокирована до проверки её области данных.",
     torrent_closed: "Раздача закрыта в rTorrent, поэтому путь удаления не подтверждён. Откройте или возобновите её в rTorrent, затем обновите предпросмотр.",
     torrentAndData: "Удалить торрент из клиента и его скачанные файлы.", torrentOnly: "Удалить торрент из клиента. Этот шаг сохранит скачанные файлы.", torrentUnknown: "Удалить торрент из клиента. В плане не указано, будут ли удалены его файлы.",
+    nasSeasonFileEffect: "Удалить этот проверенный файл эпизода через Sonarr. Раздачи и их данные сохранятся.",
     nasMovieEffect: "Удалить проверенную папку фильма через Radarr, затем очистить Seerr. Раздачи и их данные сохранятся.",
     movieEffect: "Удалить фильм из Radarr вместе с его медиафайлами.", seriesEffect: "Удалить сериал целиком из Sonarr вместе с его медиафайлами.", fileEffect: "Удалить этот файл эпизода с диска через Sonarr.",
     requestEffect: "Удалить этот запрос из Seerr. Этот шаг не удаляет файлы.", issueEffect: "Удалить это обращение из Seerr. Этот шаг не удаляет файлы.", mediaEffect: "Удалить запись о доступности из Seerr. Этот шаг не удаляет файлы.",
@@ -96,6 +98,7 @@ export function actionEffect(action: DashboardAction, language: DeletionLanguage
   }
   if (action.action === "delete_hash") return action.details.delete_files === true ? c.torrentAndData : action.details.delete_files === false ? c.torrentOnly : c.torrentUnknown
   if (action.system === "radarr" && action.action === "delete_movie" && action.details.nas_ownership_proof) return c.nasMovieEffect
+  if (action.system === "sonarr" && action.action === "delete_episode_file" && action.details.nas_ownership_proof) return c.nasSeasonFileEffect
   const effects: Record<string, string> = {
     "radarr:delete_movie": c.movieEffect, "sonarr:delete_series": c.seriesEffect, "sonarr:delete_episode_file": c.fileEffect,
     "seerr:delete_request": c.requestEffect, "seerr:delete_issue": c.issueEffect, "seerr:delete_media": c.mediaEffect, "seerr:update_request": c.updateRequest,
