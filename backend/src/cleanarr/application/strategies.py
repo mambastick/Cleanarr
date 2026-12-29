@@ -6,6 +6,7 @@ import asyncio
 import logging
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 
 from cleanarr.application.ports import (
@@ -642,7 +643,11 @@ class BaseDeletionStrategy(ABC):
         known_season_episodes = {
             episode.episode_number for episode in episodes if episode.season_number == season_number
         }
-        covers_complete_season = bool(known_season_episodes) and known_season_episodes <= episode_numbers
+        covers_complete_season = (
+            event.source_episode_tvdb_id is None
+            and bool(known_season_episodes)
+            and known_season_episodes <= episode_numbers
+        )
 
         for request in requests:
             if season_number not in request.season_numbers:
@@ -1319,13 +1324,26 @@ class EpisodeDeletionStrategy(BaseDeletionStrategy):
         series = decision.candidate
         if series is None:
             self._record_sonarr_match_failure(collector, decision.reason)
-            if decision.reason is not FailureReason.NO_MATCH:
+            if event.season_number is None or decision.reason is not FailureReason.NO_MATCH:
                 return collector.build()
             await self._cleanup_seerr_episode(event, collector, episodes=())
             return collector.build()
 
-        history_records = list(await self._sonarr.list_series_history(series.id))
         episodes = list(await self._sonarr.list_episodes(series.id))
+        if event.season_number is None:
+            season_number = self._confirm_episode_season(event, series.id, episodes)
+            if season_number is None:
+                collector.add(
+                    "sonarr",
+                    "verify_event_scope",
+                    ActionStatus.SKIPPED,
+                    "Sonarr did not uniquely confirm the season for the deleted episode.",
+                    reason=FailureReason.SOURCE_SCOPE_INCOMPLETE,
+                )
+                return collector.build()
+            event = replace(event, season_number=season_number)
+
+        history_records = list(await self._sonarr.list_series_history(series.id))
         safety = self._safety.analyze(event, episodes, history_records)
         for note in safety.notes:
             collector.add(
@@ -1373,6 +1391,7 @@ class EpisodeDeletionStrategy(BaseDeletionStrategy):
                 message=f"Unmonitored {len(safety.episode_ids_to_unmonitor)} Sonarr episodes.",
                 mutation=bind_async(self._sonarr.unmonitor_episodes, episode_ids),
                 episode_ids=episode_ids,
+                season_number=event.season_number,
             )
         else:
             collector.add(
@@ -1395,6 +1414,41 @@ class EpisodeDeletionStrategy(BaseDeletionStrategy):
 
         await self._cleanup_seerr_episode(event, collector, episodes=episodes)
         return collector.build()
+
+    @staticmethod
+    def _confirm_episode_season(
+        event: MediaDeletionEvent, series_id: int, episodes: Sequence[SonarrEpisode]
+    ) -> int | None:
+        episode_tvdb_id = event.source_episode_tvdb_id
+        if episode_tvdb_id is None or event.episode_number is None:
+            return None
+
+        matches = [episode for episode in episodes if episode.tvdb_id == episode_tvdb_id]
+        if len(matches) != 1:
+            return None
+
+        target = matches[0]
+        if (
+            target.series_id != series_id
+            or type(target.season_number) is not int
+            or target.season_number < 0
+            or type(target.episode_number) is not int
+            or target.episode_number != event.episode_number
+        ):
+            return None
+
+        # The standard strategy selects by season and number. Require those coordinates
+        # and the local Sonarr ID to identify exactly the TVDB-matched record.
+        if any(
+            episode is not target
+            and (
+                episode.id == target.id
+                or (episode.season_number, episode.episode_number) == (target.season_number, target.episode_number)
+            )
+            for episode in episodes
+        ):
+            return None
+        return target.season_number
 
 
 class DeletionStrategyFactory:

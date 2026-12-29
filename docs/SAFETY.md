@@ -51,6 +51,13 @@ pass fails closed. Missing/invalid totals, partial data, a catalogue above the
 bound or a failed lookup returns `source_unverifiable`
 and blocks the cascade. Manual confirmed flows remain available independently.
 
+For a single episode webhook without a season number, CleanArr can resolve the
+season from Sonarr after verifying the episode is absent from Jellyfin and
+matching its parent series. The episode's TVDB ID and episode number must agree
+with one Sonarr record. Unknown or conflicting metadata and episode ranges
+remain blocked. A recovered episode cannot remove a season-level Seerr request.
+Downstream file and download ownership checks still apply.
+
 Every data-removal preview and execution reads complete private content scopes
 from all configured downloaders. Equal, ancestor or descendant scopes belonging
 to another torrent, including the same hash on another client, return

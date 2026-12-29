@@ -795,6 +795,11 @@ class SonarrClient(JsonServiceClient):
 
     async def list_episodes(self, series_id: int) -> Sequence[SonarrEpisode]:
         payload = await self._request("GET", "/episode", params={"seriesId": series_id})
+        if not isinstance(payload, list) or any(
+            not isinstance(item, dict) or type(item.get("seriesId")) is not int or item["seriesId"] != series_id
+            for item in payload
+        ):
+            raise ExternalServiceError("sonarr", "Sonarr returned an invalid episode list for the requested series.")
         return [
             SonarrEpisode(
                 id=item["id"],
@@ -804,6 +809,7 @@ class SonarrClient(JsonServiceClient):
                 episode_file_id=item.get("episodeFileId") or None,
                 has_file=item["hasFile"],
                 monitored=item["monitored"],
+                tvdb_id=tvdb_id if type(tvdb_id := item.get("tvdbId")) is int and tvdb_id > 0 else None,
             )
             for item in payload
         ]
