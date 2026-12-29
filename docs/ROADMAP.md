@@ -672,6 +672,14 @@ For Sonarr, the optional NFS check applies to exact episode files of one
 manually selected season. Shared files and torrent overlaps block cleanup.
 Full-series, single-episode webhook and batch operations cannot use this mode.
 
+## v2.1.2 maintenance scope
+
+For #63, single-episode webhooks missing a season number can use an exact
+episode TVDB ID match under the verified parent series in Sonarr. Episode
+numbering must agree. Requests covering a whole season remain in Seerr when
+the episode season was recovered this way. Ambiguous or missing evidence and
+multi-episode ranges retain the existing block.
+
 ## Release branches
 
 `main` holds the code of the latest published stable release. Each new

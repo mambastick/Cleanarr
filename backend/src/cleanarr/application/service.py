@@ -55,9 +55,16 @@ class CascadeDeletionService:
             )
 
         partial_series = event.item_type in {ItemType.SEASON, ItemType.EPISODE}
+        recover_episode_season = (
+            event.item_type is ItemType.EPISODE
+            and event.season_number is None
+            and event.episode_end_number in {None, event.episode_number}
+            and event.fingerprint.tvdb_id is not None
+            and event.fingerprint.tvdb_id > 0
+        )
         if partial_series and (
-            event.season_number is None
-            or event.season_number < 0
+            (event.season_number is None and not recover_episode_season)
+            or (event.season_number is not None and event.season_number < 0)
             or (event.item_type is ItemType.EPISODE and (event.episode_number is None or event.episode_number < 0))
         ):
             collector = ActionCollector(event)
@@ -87,7 +94,11 @@ class CascadeDeletionService:
                     reason=FailureReason.SOURCE_PARENT_UNVERIFIABLE,
                 )
                 return collector.build()
-            strategy_event = replace(event, fingerprint=fingerprint)
+            strategy_event = replace(
+                event,
+                fingerprint=fingerprint,
+                source_episode_tvdb_id=event.fingerprint.tvdb_id if recover_episode_season else None,
+            )
 
         strategy = self._strategy_factory.for_item_type(event.item_type)
         try:
