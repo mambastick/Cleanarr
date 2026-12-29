@@ -663,7 +663,9 @@ Windows path handling is bounded to one downloader and one drive namespace.
 Torrent-dependent deletion continues to require Arr download-history evidence.
 For #60, an opt-in manual single-movie flow can prove the Radarr folder is
 independent of all current downloader scopes using a verified shared read-only
-NFS namespace. Radarr deletion and physical absence must be verified before
+NFS namespace, with explicit path mappings for containers and support for
+recognized sidecars in ordinary Radarr libraries. Radarr deletion and
+physical absence must be verified before
 Seerr cleanup. Incomplete evidence retains the existing block.
 
 For Sonarr, the optional NFS check applies to exact episode files of one

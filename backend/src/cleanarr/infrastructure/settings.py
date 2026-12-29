@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     webhook_shared_token: str | None = Field(default=None, alias="WEBHOOK_SHARED_TOKEN")
     http_timeout_seconds: float = Field(default=15.0, alias="HTTP_TIMEOUT_SECONDS")
     nas_import_root: str | None = Field(default=None, alias="NAS_IMPORT_ROOT")
+    nas_radarr_path_map_file: str | None = Field(default=None, alias="NAS_RADARR_PATH_MAP_FILE")
     nas_sonarr_import_root: str | None = Field(default=None, alias="NAS_SONARR_IMPORT_ROOT")
     jellyfin_language: str = Field(default="en", alias="JELLYFIN_LANGUAGE")
     ui_language: str = Field(default="en", alias="UI_LANGUAGE")

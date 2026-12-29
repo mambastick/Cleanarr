@@ -275,6 +275,7 @@ class ServiceContainer:
         nas_ownership = (
             NasMovieOwnership(
                 settings.nas_import_root,
+                path_map_file=settings.nas_radarr_path_map_file,
                 radarr=radarr,
                 sonarr=sonarr,
                 read_inventories=downloader.verified_content_inventories,

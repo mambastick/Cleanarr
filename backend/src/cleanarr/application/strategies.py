@@ -789,7 +789,7 @@ class MovieDeletionStrategy(BaseDeletionStrategy):
         if not removed:
             return collector.build()
         if not self._dry_run and (
-            not await verifier.removal_verified(movie.path, evidence)
+            not await verifier.removal_verified(movie, evidence)
             or any(candidate.id == movie.id for candidate in await self._radarr.list_movies())
         ):
             collector.add(

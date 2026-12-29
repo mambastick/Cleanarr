@@ -9,7 +9,7 @@ import os
 import re
 import stat
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from cleanarr.application.data_safety import MAX_CONTENT_INVENTORY_PATHS
@@ -21,6 +21,8 @@ from cleanarr.domain import (
     SonarrEpisodeFile,
     SonarrSeries,
 )
+
+type _PathMap = dict[str, dict[str, tuple[tuple[Path, Path], ...]]]
 
 _MOUNT_ESCAPE = re.compile(r"\\([0-7]{3})")
 
@@ -167,6 +169,89 @@ async def _verify_removed(root: Path, paths: Sequence[Path], proof: str) -> bool
     return False
 
 
+def _load_path_map(filename: str | None) -> _PathMap | None:
+    if filename is None:
+        return None
+    with Path(filename).open("rb") as source:
+        contents = source.read(65537)
+    if len(contents) > 65536:
+        raise ValueError("The NFS path map exceeds the supported size.")
+
+    def unique_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        if len({key for key, _ in pairs}) != len(pairs):
+            raise ValueError("Duplicate keys in the NFS path map.")
+        return dict(pairs)
+
+    document = json.loads(contents, object_pairs_hook=unique_pairs)
+    if (
+        not isinstance(document, dict)
+        or type(document.get("version")) is not int
+        or document["version"] != 1
+        or set(document) - {"version", "radarr", "sonarr", "downloaders"}
+    ):
+        raise ValueError("The NFS path map has an unsupported format.")
+
+    result: _PathMap = {}
+    for kind in ("radarr", "sonarr", "downloaders"):
+        profiles = document.get(kind, {})
+        if not isinstance(profiles, dict):
+            raise ValueError("The NFS path map contains invalid profiles.")
+        result[kind] = {}
+        for profile, roots in profiles.items():
+            if not profile or not isinstance(roots, dict) or not roots:
+                raise ValueError("The NFS path map contains an invalid profile mapping.")
+            mappings: list[tuple[Path, Path]] = []
+            for source_root, local_root in roots.items():
+                if not isinstance(local_root, str):
+                    raise ValueError("Invalid local NFS path.")
+                remote, local = _path(source_root), _path(local_root)
+                if remote == Path("/") or local == Path("/") or any(_overlaps(remote, other) for other, _ in mappings):
+                    raise ValueError("The NFS path map has an unsafe or ambiguous root.")
+                mappings.append((remote, local))
+            result[kind][profile] = tuple(mappings)
+    return result
+
+
+def _local_path(
+    path_map: _PathMap | None,
+    kind: str,
+    profile: str | None,
+    value: str,
+) -> str:
+    if path_map is None:
+        return value
+    path = _path(value)
+    for remote, local in path_map[kind].get(profile or "", ()):
+        if path.is_relative_to(remote):
+            return str(local / path.relative_to(remote))
+    raise ValueError("A downstream path has no verified NFS mapping.")
+
+
+def _is_movie_sidecar(path: Path, folder: Path, recorded: set[Path]) -> bool:
+    if path.parent == folder and path.name.casefold() in {
+        "movie.nfo",
+        "poster.jpg",
+        "poster.png",
+        "fanart.jpg",
+        "fanart.png",
+    }:
+        return True
+    if path.suffix.casefold() not in {".nfo", ".srt", ".ass", ".ssa", ".vtt", ".sub", ".idx", ".jpg", ".jpeg", ".png"}:
+        return False
+    for movie_file in recorded:
+        if movie_file.parent != path.parent:
+            continue
+        if path.stem == movie_file.stem:
+            return True
+        if path.suffix.casefold() in {".srt", ".ass", ".ssa", ".vtt", ".sub", ".idx"} and path.stem.startswith(
+            movie_file.stem + "."
+        ):
+            qualifiers = path.stem[len(movie_file.stem) + 1 :]
+            if re.fullmatch(r"(?:[A-Za-z]{2,3}(?:-[A-Za-z]{2,4})?|forced|sdh)(?:\.(?:forced|sdh))?", qualifiers):
+                return True
+    return False
+
+
 class NasMovieOwnership:
     """Confirm folder boundaries using downloader inventories and the same NFS mount."""
 
@@ -175,10 +260,12 @@ class NasMovieOwnership:
         root: str,
         *,
         radarr: RadarrClientPort,
+        path_map_file: str | None = None,
         sonarr: SonarrClientPort,
         read_inventories: Callable[[], Awaitable[Sequence[tuple[str, DownloaderContentInventory]]]],
     ) -> None:
         self._root = root
+        self._path_map_file = path_map_file
         self._radarr = radarr
         self._sonarr = sonarr
         self._read_inventories = read_inventories
@@ -193,15 +280,41 @@ class NasMovieOwnership:
                 ),
                 timeout=20,
             )
-            other_paths = [other.path for other in movies if other.id != movie.id]
-            other_paths.extend(item.path for item in series)
+            path_map = await asyncio.wait_for(asyncio.to_thread(_load_path_map, self._path_map_file), timeout=5)
+            local_movie = replace(movie, path=_local_path(path_map, "radarr", movie.service_id, movie.path))
+            other_paths = [
+                _local_path(path_map, "radarr", other.service_id, other.path)
+                for other in movies
+                if other.id != movie.id
+            ]
+            other_paths.extend(_local_path(path_map, "sonarr", item.service_id, item.path) for item in series)
+            mapped_inventories = tuple(
+                (
+                    client_id,
+                    replace(
+                        inventory,
+                        scopes=tuple(
+                            replace(
+                                scope,
+                                paths=tuple(
+                                    _local_path(path_map, "downloaders", client_id, path) for path in scope.paths
+                                ),
+                            )
+                            for scope in inventory.scopes
+                        ),
+                    ),
+                )
+                for client_id, inventory in inventories
+            )
+            local_files = [_local_path(path_map, "radarr", movie.service_id, path) for path in expected_files]
             proof = await asyncio.wait_for(
-                asyncio.to_thread(self._prove, movie, other_paths, inventories, expected_files), timeout=15
+                asyncio.to_thread(self._prove, local_movie, other_paths, mapped_inventories, local_files), timeout=15
             )
             fresh = await asyncio.wait_for(self._read_inventories(), timeout=15)
             if sorted(inventories, key=lambda item: item[0]) != sorted(fresh, key=lambda item: item[0]):
                 return None
-            return proof
+            target = hashlib.sha256(local_movie.path.encode()).hexdigest()
+            return f"{proof}:{target}"
         except (OSError, ValueError, TimeoutError, ExternalServiceError):
             return None
 
@@ -216,8 +329,12 @@ class NasMovieOwnership:
         mount = _verify_mount(root)
         device = mount.path.stat().st_dev
         folder = _path(movie.path)
-        if folder.parent != root or not stat.S_ISDIR(_stat_on_mount(folder, mount, device).st_mode):
-            raise ValueError("The movie does not have its own folder directly under the verified import root.")
+        if (
+            folder == root
+            or not folder.is_relative_to(root)
+            or not stat.S_ISDIR(_stat_on_mount(folder, mount, device).st_mode)
+        ):
+            raise ValueError("The movie does not have its own folder inside the verified library root.")
         if not inventories or len({client_id for client_id, _ in inventories}) != len(inventories):
             raise ValueError("The downloader fleet inventory is incomplete.")
 
@@ -265,7 +382,12 @@ class NasMovieOwnership:
             raise ValueError("A torrent uses an object in the movie folder.")
         current_files = {folder / relative for relative, mode, *_ in target_files if stat.S_ISREG(mode)}
         recorded_files = {_path(path) for path in expected_files}
-        if not current_files or len(recorded_files) != len(expected_files) or current_files != recorded_files:
+        if (
+            not recorded_files
+            or len(recorded_files) != len(expected_files)
+            or not recorded_files <= current_files
+            or any(not _is_movie_sidecar(path, folder, recorded_files) for path in current_files - recorded_files)
+        ):
             raise ValueError("The folder contains files outside Radarr's verified movie file list.")
         if _verify_mount(root) != mount:
             raise ValueError("The NFS mount changed.")
@@ -273,13 +395,16 @@ class NasMovieOwnership:
         digest = hashlib.sha256(json.dumps(material, separators=(",", ":")).encode()).hexdigest()
         return f"{mount.identity}:{digest}"
 
-    async def removal_verified(self, folder: str, proof: str) -> bool:
+    async def removal_verified(self, movie: RadarrMovie, proof: str) -> bool:
         """Check physical absence through the same mounted namespace after Radarr accepts deletion."""
 
         try:
-            root, path = _path(self._root), _path(folder)
-            return path.parent == root and await _verify_removed(root, (path,), proof)
-        except ValueError:
+            path_map = await asyncio.wait_for(asyncio.to_thread(_load_path_map, self._path_map_file), timeout=5)
+            path = _path(_local_path(path_map, "radarr", movie.service_id, movie.path))
+            if proof.rpartition(":")[2] != hashlib.sha256(str(path).encode()).hexdigest():
+                return False
+            return await _verify_removed(_path(self._root), (path,), proof)
+        except (OSError, ValueError, TimeoutError):
             return False
 
 

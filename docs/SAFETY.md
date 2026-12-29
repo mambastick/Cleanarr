@@ -120,27 +120,43 @@ fallback. They do not invalidate an otherwise complete outside-root inventory.
 
 ## Manual deletion of an independent NFS movie
 
-The optional #60 flow applies to a single Radarr movie. Set `NAS_IMPORT_ROOT`
-to a dedicated manual-import directory inside an NFS export mounted read-only
-in CleanArr. Verify at deployment that Radarr, Sonarr, every enabled
-downloader and CleanArr see the same export at identical absolute POSIX paths.
-CleanArr checks its local NFS mount and visibility of the reported paths.
-This flow currently requires a shared path namespace.
+For #60, a movie already imported into Radarr can be deleted without a download
+ID if CleanArr verifies that all enabled downloaders are independent of its
+folder. Set `NAS_IMPORT_ROOT` to the Radarr movie library directory on an NFS
+export mounted read-only in CleanArr. The movie must have its own folder under
+that root. CleanArr compares Radarr's movie file list and recognized sidecars,
+such as matching subtitles and NFO files, with the content of every registered
+torrent. It checks both paths and filesystem identities. Shared files, symlinks,
+nested mounts, unexpected files, and incomplete or changing evidence block
+deletion.
 
-The movie folder must be directly under `NAS_IMPORT_ROOT`. CleanArr compares
-every file in the folder with Radarr's list of files for the movie and checks
-content scopes, including nested files, for every enabled downloader. It
-compares both canonical paths and filesystem object identities. Overlaps, hardlinked target files, symlinks, nested mounts, unregistered files
-and incomplete or changing evidence block deletion. A changed plan requires
-new confirmation. This flow requires single-item confirmation and is unavailable
-for batches and webhooks.
+If services report different paths for that export, set
+`NAS_RADARR_PATH_MAP_FILE` to a read-only JSON file in the CleanArr container.
+Use CleanArr profile IDs from the configuration export as keys. Each prefix on the left is the absolute POSIX
+path reported by that service. Each prefix on the right is the corresponding
+directory in CleanArr's verified NFS mount. Verify every mapping against the
+service mounts before enabling it. When this file is set, every reported
+Radarr, Sonarr and downloader path used by the check must match a prefix for
+its profile. Identity mappings are valid.
 
-After normal preview confirmation, CleanArr verifies the evidence again,
-deletes through Radarr, and checks that both the movie record and folder are
-absent before cleaning up Seerr. The plan leaves torrent entries and any
-separate Jellyfin record alone. To roll back, unset `NAS_IMPORT_ROOT` and
-restart CleanArr. The setting is deployment-only and leaves the database and
-stored configuration schemas as they are.
+```json
+{
+  "version": 1,
+  "radarr": {"radarr-profile-id": {"/movies": "/nas/library/movies"}},
+  "sonarr": {"sonarr-profile-id": {"/tv": "/nas/library/tv"}},
+  "downloaders": {"qbt-profile-id": {"/downloads": "/nas/downloads"}}
+}
+```
+
+In this example, the read-only NFS mount is `/nas` and
+`NAS_IMPORT_ROOT=/nas/library/movies`. For services that already report the same
+absolute paths as CleanArr, omit the map file.
+
+After single-item preview confirmation, CleanArr verifies the evidence again,
+deletes through Radarr and checks that both the movie record and folder are
+absent before cleaning up Seerr. Torrent entries are left alone. Batches and
+webhooks do not use this flow. To disable it, unset `NAS_IMPORT_ROOT` and restart
+CleanArr.
 
 ## Manual removal of independent Sonarr season files on NFS
 
