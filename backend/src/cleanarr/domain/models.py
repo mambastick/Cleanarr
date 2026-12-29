@@ -98,6 +98,7 @@ class MediaDeletionEvent:
     episode_end_number: int | None = None
     occurred_at: datetime | None = None
     manual_nas_proof: str | None = None
+    source_episode_tvdb_id: int | None = None
 
     @property
     def is_item_deleted(self) -> bool:
@@ -228,6 +229,7 @@ class SonarrEpisode:
     episode_file_id: int | None
     has_file: bool
     monitored: bool
+    tvdb_id: int | None = None
 
 
 @dataclass(frozen=True)

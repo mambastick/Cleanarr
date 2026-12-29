@@ -13,7 +13,7 @@ from uuid import uuid4
 import pytest
 import respx
 from fastapi import FastAPI
-from httpx import ASGITransport, AsyncClient
+from httpx import ASGITransport, AsyncClient, Request, Response
 
 from cleanarr.api.app import create_app
 from cleanarr.application.deletion_events import event_key_for
@@ -32,10 +32,13 @@ from cleanarr.domain import (
     ProcessingResult,
     RadarrHistoryRecord,
     RadarrMovie,
+    SeerrIssue,
     SeerrMedia,
+    SeerrRequest,
     encode_library_resource,
 )
 from cleanarr.domain.config import GeneralConfig, RadarrServiceConfig, RuntimeConfig
+from cleanarr.infrastructure.clients import JellyfinServerClient, NullDownloaderClient, SonarrClient
 from cleanarr.infrastructure.container import ServiceContainer
 from cleanarr.infrastructure.deletion_repository import SQLiteDeletionRepository
 from cleanarr.infrastructure.retention_repository import SqliteRetentionRepository
@@ -1522,3 +1525,148 @@ async def test_incomplete_episode_webhook_is_safely_ignored(tmp_path: Path) -> N
     assert response.json()["status"] == "ignored"
     result = response.json()["results"][0]
     assert [action["reason"] for action in result["actions"]] == ["source_scope_incomplete"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case",
+    [
+        "absent",
+        "file_remains",
+        "reappeared",
+        "missing_tvdb",
+        "ambiguous_tvdb",
+        "duplicate_coordinates",
+        "different_numbering",
+        "wrong_series",
+        "range",
+    ],
+)
+@respx.mock(assert_all_called=False)
+async def test_issue_63_replays_null_season_webhook_in_dry_run(
+    tmp_path: Path, case: str, respx_mock: respx.MockRouter
+) -> None:
+    payload = {
+        "notification_type": "ItemDeleted",
+        "item_type": "Episode",
+        "item_id": "00000000-0000-0000-0000-000000000107",
+        "name": "Folge 7",
+        "path": None,
+        "tmdb_id": None,
+        "tvdb_id": 11229823,
+        "imdb_id": "tt37533934",
+        "series_name": "Cyberpunk: Edgerunners",
+        "series_id": "00000000-0000-0000-0000-000000000105",
+        "season_number": None,
+        "episode_number": 7,
+        "episode_end_number": 8 if case == "range" else None,
+        "occurred_at": "12/01/2026 12:00:00",
+    }
+
+    def jellyfin_items(request: Request) -> Response:
+        if request.url.params["IncludeItemTypes"] == "Series":
+            assert request.url.params["Ids"] == payload["series_id"]
+            items = [
+                {
+                    "Id": payload["series_id"],
+                    "Name": payload["series_name"],
+                    "Type": "Series",
+                    "ProviderIds": {"Tvdb": "384541", "Tmdb": "105248", "Imdb": "tt12590266"},
+                }
+            ]
+        elif case == "reappeared" and "Ids" not in request.url.params:
+            items = [
+                {
+                    "Id": "recreated-episode",
+                    "Name": payload["name"],
+                    "Type": "Episode",
+                    "ProviderIds": {"Tvdb": "11229823"},
+                }
+            ]
+        else:
+            items = []
+        return Response(200, json={"Items": items, "TotalRecordCount": len(items)})
+
+    respx_mock.get("http://jellyfin/Items").mock(side_effect=jellyfin_items)
+    sonarr_series = respx_mock.get("http://sonarr/api/v3/series").respond(
+        json=[
+            {
+                "id": 5,
+                "title": payload["series_name"],
+                "path": "/tv/show",
+                "tvdbId": 384541,
+                "tmdbId": 105248,
+                "imdbId": "tt12590266",
+            }
+        ]
+    )
+    target = {
+        "id": 207,
+        "seriesId": 6 if case == "wrong_series" else 5,
+        "tvdbId": 0 if case == "missing_tvdb" else 11229823,
+        "seasonNumber": 2,
+        "episodeNumber": 17 if case == "different_numbering" else 7,
+        "episodeFileId": 500 if case == "file_remains" else 0,
+        "hasFile": case == "file_remains",
+        "monitored": True,
+    }
+    other_episode = dict(
+        target,
+        id=107,
+        seriesId=5,
+        tvdbId=11229823 if case == "ambiguous_tvdb" else 9876543,
+        seasonNumber=2 if case == "duplicate_coordinates" else 1,
+        episodeNumber=7,
+        episodeFileId=110,
+        hasFile=True,
+    )
+    respx_mock.get("http://sonarr/api/v3/episode", params={"seriesId": 5}).respond(json=[other_episode, target])
+    history = respx_mock.get("http://sonarr/api/v3/history/series").respond(json=[])
+    seerr = FakeSeerrClient(
+        media=[SeerrMedia(3, "tv", 105248, 384541, "tt12590266", None)],
+        requests=[SeerrRequest(4, 3, "tv", (2,), False, None, None, None, None, None, ())],
+        issues=[SeerrIssue(21, 3, 2, 7), SeerrIssue(11, 3, 1, 7)],
+    )
+    sonarr = SonarrClient(base_url="http://sonarr/api/v3", api_key="key", timeout_seconds=5)
+    jellyfin = JellyfinServerClient(base_url="http://jellyfin", api_key="key", timeout_seconds=5)
+    factory = DeletionStrategyFactory(
+        dry_run=True,
+        logger=logging.getLogger("tests.webhook"),
+        radarr=FakeRadarrClient(movies=[], history_by_movie={}),
+        sonarr=sonarr,
+        seerr=seerr,
+        downloader=NullDownloaderClient(),
+    )
+    container = FakeContainer(CascadeDeletionService(factory, jellyfin=jellyfin), db_path=tmp_path / "cleanarr.db")
+    try:
+        async with app_client(create_app(container=container)) as client:
+            response = await client.post("/webhook/jellyfin", headers={"X-Webhook-Token": "secret-token"}, json=payload)
+    finally:
+        await sonarr.close()
+        await jellyfin.close()
+
+    assert response.status_code == 200
+    actions = response.json()["results"][0]["actions"]
+    by_action = {action["action"]: action for action in actions}
+    if case == "absent":
+        assert by_action["unmonitor_episodes"]["status"] == "dry_run"
+        assert by_action["unmonitor_episodes"]["details"]["season_number"] == 2
+        assert by_action["unmonitor_episodes"]["details"]["episode_ids"] == [207]
+        assert by_action["delete_issue"]["status"] == "dry_run"
+        assert by_action["delete_issue"]["details"]["issue_id"] == 21
+        assert by_action["retain_request"]["reason"] == "partial_request_retained"
+    elif case == "file_remains":
+        assert by_action["delete_episode_scope"]["details"]["season_number"] == 2
+        assert by_action["delete_hashes"]["reason"] == "missing_download_history"
+        assert all(action["status"] == "skipped" for action in actions)
+    elif case == "reappeared":
+        assert by_action["confirm_deletion"]["reason"] == "source_still_present"
+        assert not sonarr_series.called
+    elif case == "wrong_series":
+        assert by_action["process_event"]["reason"] == "downstream_error"
+    else:
+        assert by_action["verify_event_scope"]["reason"] == "source_scope_incomplete"
+        assert not any(action["status"] == "dry_run" for action in actions)
+    assert history.called is (case in {"absent", "file_remains"})
+    assert all(call.request.method == "GET" for call in respx_mock.calls)
+    assert not seerr.deleted_request_ids and not seerr.deleted_issue_ids
