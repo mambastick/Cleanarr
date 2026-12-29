@@ -12,6 +12,7 @@ from cleanarr.domain import (
     ActionStatus,
     DownloaderRemovalResult,
     ItemType,
+    JellyfinItem,
     MediaDeletionEvent,
     MediaFingerprint,
     RadarrHistoryRecord,
@@ -38,6 +39,7 @@ def build_service(
     sonarr: FakeSonarrClient | None = None,
     seerr: FakeSeerrClient | None = None,
     downloader: FakeDownloaderClient | None = None,
+    jellyfin: FakeJellyfinLookupClient | None = None,
 ) -> CascadeDeletionService:
     factory = DeletionStrategyFactory(
         dry_run=False,
@@ -48,7 +50,7 @@ def build_service(
         seerr=seerr or FakeSeerrClient(media=[], requests=[], issues=[]),
         downloader=downloader or FakeDownloaderClient(existing_hashes=set()),
     )
-    return CascadeDeletionService(factory, jellyfin=FakeJellyfinLookupClient())
+    return CascadeDeletionService(factory, jellyfin=jellyfin or FakeJellyfinLookupClient())
 
 
 @pytest.mark.asyncio
@@ -152,7 +154,7 @@ async def test_movie_delete_without_arr_history_hash_fails_closed() -> None:
         action.system == "downloader"
         and action.status is ActionStatus.SKIPPED
         and action.reason is not None
-        and action.reason.value == "no_match"
+        and action.reason.value == "missing_download_history"
         for action in result.actions
     )
 
@@ -254,7 +256,13 @@ async def test_partial_series_delete_without_arr_history_hash_fails_closed(item_
         requests=[],
         issues=[SeerrIssue(id=72, media_id=70, problem_season=2, problem_episode=1)],
     )
-    service = build_service(sonarr=sonarr, seerr=seerr)
+    service = build_service(
+        sonarr=sonarr,
+        seerr=seerr,
+        jellyfin=FakeJellyfinLookupClient(
+            items=[JellyfinItem("series-jf", "Show", "Series", tvdb_id=800, tmdb_id=801)]
+        ),
+    )
 
     result = await service.process(
         MediaDeletionEvent(
@@ -262,7 +270,8 @@ async def test_partial_series_delete_without_arr_history_hash_fails_closed(item_
             item_type=item_type,
             item_id=f"disposable-{item_type.value.lower()}",
             name=f"Disposable {item_type.value}",
-            fingerprint=MediaFingerprint(tvdb_id=800, tmdb_id=801),
+            fingerprint=MediaFingerprint(tvdb_id=80001),
+            series_id="series-jf",
             season_number=2,
             episode_number=1 if item_type is ItemType.EPISODE else None,
         )
@@ -548,7 +557,14 @@ async def test_season_delete_updates_only_matching_season_request() -> None:
         issues=[SeerrIssue(id=72, media_id=70, problem_season=2, problem_episode=1)],
     )
     downloader = FakeDownloaderClient(existing_hashes={"S1HASH", "S2HASH1", "S2HASH2"})
-    service = build_service(sonarr=sonarr, seerr=seerr, downloader=downloader)
+    service = build_service(
+        sonarr=sonarr,
+        seerr=seerr,
+        downloader=downloader,
+        jellyfin=FakeJellyfinLookupClient(
+            items=[JellyfinItem("series-jf", "Show", "Series", tvdb_id=800, tmdb_id=801)]
+        ),
+    )
 
     result = await service.process(
         MediaDeletionEvent(
@@ -556,7 +572,8 @@ async def test_season_delete_updates_only_matching_season_request() -> None:
             item_type=ItemType.SEASON,
             item_id="season-2",
             name="Season 2",
-            fingerprint=MediaFingerprint(tvdb_id=800, tmdb_id=801),
+            fingerprint=MediaFingerprint(tvdb_id=80001),
+            series_id="series-jf",
             season_number=2,
         )
     )
@@ -637,6 +654,9 @@ async def test_episode_delete_removes_single_safe_file_and_hash() -> None:
         sonarr=sonarr,
         seerr=seerr,
         downloader=FakeDownloaderClient(existing_hashes={"EPHASH"}),
+        jellyfin=FakeJellyfinLookupClient(
+            items=[JellyfinItem("series-jf", "Show", "Series", tvdb_id=900, tmdb_id=901)]
+        ),
     )
 
     result = await service.process(
@@ -645,7 +665,8 @@ async def test_episode_delete_removes_single_safe_file_and_hash() -> None:
             item_type=ItemType.EPISODE,
             item_id="ep-301",
             name="Episode 4",
-            fingerprint=MediaFingerprint(tvdb_id=900, tmdb_id=901),
+            fingerprint=MediaFingerprint(tvdb_id=90001),
+            series_id="series-jf",
             season_number=3,
             episode_number=4,
         )
@@ -724,7 +745,13 @@ async def test_episode_range_updates_seerr_request_only_when_complete_season_is_
             SeerrIssue(id=114, media_id=110, problem_season=2, problem_episode=1),
         ],
     )
-    service = build_service(sonarr=sonarr, seerr=seerr)
+    service = build_service(
+        sonarr=sonarr,
+        seerr=seerr,
+        jellyfin=FakeJellyfinLookupClient(
+            items=[JellyfinItem("series-jf", "Show", "Series", tvdb_id=1100, tmdb_id=1101)]
+        ),
+    )
 
     result = await service.process(
         MediaDeletionEvent(
@@ -732,7 +759,8 @@ async def test_episode_range_updates_seerr_request_only_when_complete_season_is_
             item_type=ItemType.EPISODE,
             item_id="episode-range",
             name="Episodes 1-2",
-            fingerprint=MediaFingerprint(tvdb_id=1100, tmdb_id=1101),
+            fingerprint=MediaFingerprint(tvdb_id=110001),
+            series_id="series-jf",
             season_number=1,
             episode_number=1,
             episode_end_number=2,
@@ -800,7 +828,12 @@ async def test_episode_delete_logs_pack_and_does_not_remove_hash_or_file() -> No
     )
     downloader = FakeDownloaderClient(existing_hashes={"PACKHASH"})
     service = build_service(
-        sonarr=sonarr, seerr=FakeSeerrClient(media=[], requests=[], issues=[]), downloader=downloader
+        sonarr=sonarr,
+        seerr=FakeSeerrClient(media=[], requests=[], issues=[]),
+        downloader=downloader,
+        jellyfin=FakeJellyfinLookupClient(
+            items=[JellyfinItem("series-jf", "Show", "Series", tvdb_id=1000, tmdb_id=1001)]
+        ),
     )
 
     result = await service.process(
@@ -809,7 +842,8 @@ async def test_episode_delete_logs_pack_and_does_not_remove_hash_or_file() -> No
             item_type=ItemType.EPISODE,
             item_id="ep-401",
             name="Episode 1",
-            fingerprint=MediaFingerprint(tvdb_id=1000, tmdb_id=1001),
+            fingerprint=MediaFingerprint(tvdb_id=100001),
+            series_id="series-jf",
             season_number=1,
             episode_number=1,
         )

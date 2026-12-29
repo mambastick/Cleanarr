@@ -76,9 +76,10 @@ volumes и удаляются после проверки. `CLEANARR_COMPAT_KEEP
 локальной диагностики: он намеренно сохраняет stack и выводит сгенерированные
 пути project/runtime.
 
-Gate также проверяет `v2.0.3 -> candidate -> restored v2.0.3` и последнюю
-stable `v2.0.4 -> candidate -> restored v2.0.4`: опубликованные образы с
-закреплённым digest, заполненные конфигурацию/историю и проверенный backup.
+Gate также проверяет обновление и откат с v2.0.3, v2.0.4 и v2.1.0:
+опубликованные образы с закреплённым digest, заполненные конфигурация и история,
+проверенный backup. Для кандидата v2.1.1 последняя стабильная версия v2.1.0
+уже использует схему БД 8 и схему конфигурации 4.
 Candidate должен получить схему БД 8 с retention и job error codes, сохранить
 схему config 4 и восстановить соответствующую старую БД для rollback.
 Старая binary никогда не запускается с обновлённой БД.
@@ -126,5 +127,5 @@ Issues #42–#52 добавляют protocol-tested проверки data scopes
 (retention в migration 7, structured job errors в migration 8).
 Опубликованная выше version matrix — историческое evidence, а не сертификация
 candidate. Перед release нужны свежие real-service и latest-stable upgrade
-rehearsals. Ограничения POSIX path/aliases, root rTorrent и bounded fingerprint
+rehearsals. Ограничения для путей и алиасов, root rTorrent и bounded fingerprint
 fallback Jellyfin описаны в Safety.

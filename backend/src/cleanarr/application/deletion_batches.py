@@ -20,6 +20,7 @@ from cleanarr.application.deletion_jobs import (
     ManualDeleteRunner,
     _execution_result_block_code,
     _preflight_block_code,
+    nas_ownership_proof,
     plan_hash,
 )
 from cleanarr.application.deletion_models import (
@@ -752,6 +753,8 @@ def blocked_artifact(child: ManualDeleteBatchChildPreviewResponse) -> str:
 
 
 def plan_blocked_code(plan: ProcessingResultResponse) -> str | None:
+    if nas_ownership_proof(plan) is not None:
+        return "nas_single_confirmation_required"
     preflight_code = _preflight_block_code(plan)
     if preflight_code is not None:
         return preflight_code

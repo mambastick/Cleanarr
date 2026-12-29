@@ -139,6 +139,10 @@ class MultiRadarrClient:
             for record in records
         ]
 
+    async def list_movie_file_paths(self, movie_id: int) -> Sequence[str]:
+        target_index, raw_movie_id = _decode_id(movie_id, target_count=len(self._targets))
+        return await self._targets[target_index].client.list_movie_file_paths(raw_movie_id)
+
     async def list_download_history(self, download_id: str) -> Sequence[RadarrHistoryRecord]:
         """Query every Radarr instance and preserve each record's owning instance."""
         semaphore = asyncio.Semaphore(4)

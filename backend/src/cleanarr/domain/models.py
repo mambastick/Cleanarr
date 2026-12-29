@@ -49,6 +49,7 @@ class FailureReason(StrEnum):
     SHARED_PATH = "shared_path"
     SIBLING_SCOPE_UNKNOWN = "sibling_scope_unknown"
     TORRENT_CLOSED = "torrent_closed"
+    MISSING_DOWNLOAD_HISTORY = "missing_download_history"
     OWNERSHIP_UNVERIFIABLE = "ownership_unverifiable"
     PACK_TORRENT = "pack_torrent"
     SHARED_FILE = "shared_file"
@@ -59,6 +60,8 @@ class FailureReason(StrEnum):
     UNSUPPORTED_EVENT = "unsupported_event"
     SOURCE_STILL_PRESENT = "source_still_present"
     SOURCE_UNVERIFIABLE = "source_unverifiable"
+    SOURCE_SCOPE_INCOMPLETE = "source_scope_incomplete"
+    SOURCE_PARENT_UNVERIFIABLE = "source_parent_unverifiable"
     SEEDING_POLICY = "seeding_policy"
 
 
@@ -94,6 +97,7 @@ class MediaDeletionEvent:
     episode_number: int | None = None
     episode_end_number: int | None = None
     occurred_at: datetime | None = None
+    manual_nas_proof: str | None = None
 
     @property
     def is_item_deleted(self) -> bool:

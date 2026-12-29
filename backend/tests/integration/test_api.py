@@ -17,6 +17,7 @@ from httpx import ASGITransport, AsyncClient
 
 from cleanarr.api.app import create_app
 from cleanarr.application.deletion_events import event_key_for
+from cleanarr.application.service import CascadeDeletionService
 from cleanarr.application.strategies import DeletionStrategyFactory
 from cleanarr.domain import (
     ActionResult,
@@ -107,7 +108,7 @@ class FakeAuthService:
 class FakeContainer:
     """Minimal container for API tests."""
 
-    def __init__(self, service: FakeService, *, db_path: Path) -> None:
+    def __init__(self, service: FakeService | CascadeDeletionService, *, db_path: Path) -> None:
         self.settings = Settings.model_construct(
             db_path=str(db_path),
             log_level="INFO",
@@ -485,7 +486,9 @@ async def test_manual_delete_without_arr_history_hash_cannot_be_confirmed(tmp_pa
 
     assert preview.status_code == 200
     assert any(
-        action["system"] == "downloader" and action["status"] == "skipped" and action["reason"] == "no_match"
+        action["system"] == "downloader"
+        and action["status"] == "skipped"
+        and action["reason"] == "missing_download_history"
         for action in preview.json()["plan"]["actions"]
     )
     assert submitted.status_code == 409
@@ -1487,3 +1490,35 @@ async def test_dashboard_requires_admin_authentication(tmp_path: Path) -> None:
         response = await client.get("/api/dashboard")
 
     assert response.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_incomplete_episode_webhook_is_safely_ignored(tmp_path: Path) -> None:
+    factory = DeletionStrategyFactory(
+        dry_run=True,
+        logger=logging.getLogger("tests.webhook"),
+        radarr=FakeRadarrClient(movies=[], history_by_movie={}),
+        sonarr=FakeSonarrClient(series=[], history_by_series={}, episodes_by_series={}, episode_files_by_series={}),
+        seerr=FakeSeerrClient(media=[], requests=[], issues=[]),
+        downloader=FakeDownloaderClient(existing_hashes=set()),
+    )
+    container = FakeContainer(CascadeDeletionService(factory), db_path=tmp_path / "cleanarr.db")
+    app = create_app(container=container)
+    async with app_client(app) as client:
+        response = await client.post(
+            "/webhook/jellyfin",
+            headers={"X-Webhook-Token": "secret-token"},
+            json={
+                "notification_type": "ItemDeleted",
+                "item_type": "Episode",
+                "item_id": "episode",
+                "series_id": "series",
+                "name": "Folge 7",
+                "season_number": None,
+                "episode_number": 7,
+            },
+        )
+    assert response.status_code == 200
+    assert response.json()["status"] == "ignored"
+    result = response.json()["results"][0]
+    assert [action["reason"] for action in result["actions"]] == ["source_scope_incomplete"]

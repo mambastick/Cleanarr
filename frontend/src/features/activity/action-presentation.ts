@@ -3,6 +3,7 @@ import type { DashboardAction } from "@/lib/dashboard"
 export type ActivityLanguage = "en" | "ru"
 
 const SYSTEM_LABELS: Record<string, readonly [string, string]> = {
+  webhook: ["Webhook", "Вебхук"],
   radarr: ["Radarr", "Radarr"],
   sonarr: ["Sonarr", "Sonarr"],
   seerr: ["Seerr", "Seerr"],
@@ -15,12 +16,16 @@ const SYSTEM_LABELS: Record<string, readonly [string, string]> = {
 }
 
 const ACTION_LABELS: Record<string, readonly [string, string]> = {
+  verify_event_scope: ["Check deletion scope", "Проверка области удаления"],
+  verify_source_parent: ["Find parent series", "Поиск родительского сериала"],
   resolve_movie: ["Find movie", "Поиск фильма"],
   resolve_series: ["Find series", "Поиск сериала"],
   resolve_media: ["Find request record", "Поиск записи запроса"],
   delete_hashes: ["Find related torrents", "Поиск связанных торрентов"],
   delete_hash: ["Remove torrent", "Удаление торрента"],
   delete_movie: ["Remove movie", "Удаление фильма"],
+  verify_episode_removal: ["Verify episode file removal", "Проверка удаления файлов эпизодов"],
+  verify_movie_removal: ["Verify movie folder removal", "Проверка удаления папки фильма"],
   delete_series: ["Remove series", "Удаление сериала"],
   delete_season_scope: ["Check season files", "Проверка файлов сезона"],
   delete_episode_scope: ["Check episode files", "Проверка файлов эпизода"],
@@ -53,6 +58,9 @@ const REASON_COPY: Record<string, readonly [string, string]> = {
   ownership_unverifiable: ["Exclusive ownership could not be verified; cleanup was blocked.", "Исключительное владение не подтверждено; очистка заблокирована."],
   conflicting_identifiers: ["Media identifiers disagree; cleanup was blocked.", "Идентификаторы материала противоречат друг другу; очистка заблокирована."],
   source_unverifiable: ["Jellyfin source absence could not be verified; cleanup was blocked.", "Отсутствие объекта Jellyfin не подтверждено; очистка заблокирована."],
+  source_scope_incomplete: ["Jellyfin did not provide a valid season or episode number. Cleanup was skipped.", "Jellyfin не передал корректный номер сезона или эпизода. Очистка пропущена."],
+  source_parent_unverifiable: ["CleanArr could not verify the parent series in Jellyfin. Cleanup was skipped.", "CleanArr не смог подтвердить родительский сериал в Jellyfin. Очистка пропущена."],
+  missing_download_history: ["Arr history has no download hash to verify ownership. Cleanup was blocked.", "В истории Arr нет хеша загрузки для проверки владения. Очистка заблокирована."],
   pack_torrent: [
     "The torrent contains more content than this item and was kept.",
     "Торрент содержит не только этот материал, поэтому он сохранён.",

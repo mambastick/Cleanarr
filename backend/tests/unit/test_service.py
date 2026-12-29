@@ -326,3 +326,65 @@ async def test_service_fails_closed_when_jellyfin_is_missing() -> None:
     assert result.status.value == "partial_failure"
     assert result.actions[0].status is ActionStatus.FAILED
     assert result.actions[0].reason is FailureReason.SOURCE_UNVERIFIABLE
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "items",
+    [
+        [],
+        [JellyfinItem(id="parent", name="Show", type="Series")],
+        [JellyfinItem(id="parent", name="Show", type="Movie", tvdb_id=20)],
+    ],
+)
+async def test_partial_webhook_never_uses_child_provider_ids_for_downstream_series(
+    items: list[JellyfinItem],
+) -> None:
+    service = CascadeDeletionService(
+        _FailingStrategyFactory(),  # type: ignore[arg-type]
+        jellyfin=_FakeJellyfinClient(items=items),  # type: ignore[arg-type]
+    )
+
+    result = await service.process(
+        MediaDeletionEvent(
+            notification_type="ItemDeleted",
+            item_type=ItemType.SEASON,
+            item_id="deleted-season",
+            name="Season 2",
+            fingerprint=MediaFingerprint(tvdb_id=20),
+            series_id="parent",
+            season_number=2,
+        )
+    )
+
+    assert len(result.actions) == 1
+    assert result.actions[0].reason is FailureReason.SOURCE_PARENT_UNVERIFIABLE
+
+
+@pytest.mark.asyncio
+async def test_partial_webhook_keeps_child_provider_ids_for_source_absence() -> None:
+    service = CascadeDeletionService(
+        _FailingStrategyFactory(),  # type: ignore[arg-type]
+        jellyfin=_FakeJellyfinClient(
+            items=[
+                JellyfinItem(id="parent", name="Show", type="Series", tvdb_id=10),
+                JellyfinItem(id="restored-episode", name="Episode 1", type="Episode", tvdb_id=20),
+            ],
+        ),  # type: ignore[arg-type]
+    )
+
+    result = await service.process(
+        MediaDeletionEvent(
+            notification_type="ItemDeleted",
+            item_type=ItemType.EPISODE,
+            item_id="previous-id",
+            name="Episode 1",
+            fingerprint=MediaFingerprint(tvdb_id=20),
+            series_id="parent",
+            season_number=2,
+            episode_number=1,
+        )
+    )
+
+    assert len(result.actions) == 1
+    assert result.actions[0].reason is FailureReason.SOURCE_STILL_PRESENT

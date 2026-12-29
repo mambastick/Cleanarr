@@ -289,13 +289,16 @@ gate указывается как точный blocker; его нельзя о�
 
 ## Git, документация и release authority
 
-- Обычная задача начинается с tracked Issue и отдельной branch от свежего
-  `origin/main`, если пользователь не ограничил работу local-only/read-only.
+- Обычная задача начинается с tracked Issue и отдельной рабочей ветки от
+  актуальной целевой `release/vX.Y.Z`, если пользователь не ограничил работу
+  local-only/read-only.
 - Не работайте напрямую в `main`, не делайте force push и не переписывайте
   shared history после начала review.
 - Commits имеют focused Conventional Commit subject; stage — по явным путям.
-- PR направляется в `main`, связан с Issue и содержит фактические checks, risks,
-  migration/rollback notes и visual evidence для UI changes.
+- PR разработки, исправлений и подготовки релиза направляйте в целевую
+  `release/vX.Y.Z`. В `main` вливается опубликованная релизная ветка по
+  правилам `docs/RELEASING_RU.md`. PR связан с Issue и содержит фактические
+  checks, risks, migration/rollback notes и visual evidence для UI changes.
 - Implementation, API/types, migrations, tests, compatibility docs, operations
   docs и bilingual public copy меняются согласованно.
 - Не публикуйте claim о поддержке, доступности или соответствии без

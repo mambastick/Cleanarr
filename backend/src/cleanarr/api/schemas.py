@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, field_validator
 
 from cleanarr.application.deletion_models import (
     ActionResultResponse,
@@ -73,14 +73,6 @@ class JellyfinWebhookPayload(BaseModel):
                 continue
 
         return value
-
-    @model_validator(mode="after")
-    def validate_scope(self) -> JellyfinWebhookPayload:
-        if self.item_type in {ItemType.SEASON, ItemType.EPISODE} and self.season_number is None:
-            raise ValueError("season_number is required for season and episode deletions")
-        if self.item_type is ItemType.EPISODE and self.episode_number is None:
-            raise ValueError("episode_number is required for episode deletions")
-        return self
 
     def to_domain(self) -> MediaDeletionEvent:
         fingerprint = MediaFingerprint(

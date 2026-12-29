@@ -655,6 +655,36 @@ These may be implemented later, but they do not block 1.0:
 Changing a non-goal into a 1.0 requirement is a product scope decision and must
 update this roadmap explicitly.
 
+## v2.1.1 maintenance scope
+
+Season and episode webhooks resolve the exact Jellyfin parent series for
+downstream matching and safely skip incomplete event scopes. qBittorrent
+Windows path handling is bounded to one downloader and one drive namespace.
+Torrent-dependent deletion continues to require Arr download-history evidence.
+For #60, an opt-in manual single-movie flow can prove the Radarr folder is
+independent of all current downloader scopes using a verified shared read-only
+NFS namespace, with explicit path mappings for containers and support for
+recognized sidecars in ordinary Radarr libraries. Radarr deletion and
+physical absence must be verified before
+Seerr cleanup. Incomplete evidence retains the existing block.
+
+For Sonarr, the optional NFS check applies to exact episode files of one
+manually selected season. Shared files and torrent overlaps block cleanup.
+Full-series, single-episode webhook and batch operations cannot use this mode.
+
+## Release branches
+
+`main` holds the code of the latest published stable release. Each new
+version is developed through PRs into its `release/vX.Y.Z` branch. A regular
+release branch starts from `main`, and a hotfix for the next patch starts
+from the latest published stable tag. The release workflow requires quality
+and compatibility gates for the exact release tag before publication.
+One release runs at a time, and its commit must include the latest published
+stable tag. After publication, merge the tagged branch into `main` and
+merge the published tag into active release branches through PRs that retain
+the tag's ancestry. See the
+[release guide](RELEASING.md).
+
 ## Release train
 
 | Version | Exit outcome |

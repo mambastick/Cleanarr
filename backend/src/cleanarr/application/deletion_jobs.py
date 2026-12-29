@@ -10,6 +10,7 @@ import json
 import logging
 from collections import deque
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
@@ -28,7 +29,7 @@ from cleanarr.application.deletion_persistence import (
     DestructiveIdempotencyRecord,
     display_name_fallback,
 )
-from cleanarr.domain import ActionStatus, FailureReason, MediaDeletionEvent, OverallStatus
+from cleanarr.domain import ActionStatus, FailureReason, MediaDeletionEvent, OverallStatus, ProcessingResult
 from cleanarr.redaction import redact_sensitive_text
 
 DeletionProgressReporter = Callable[[ManualDeleteJobPhase, int, str, str | None], None]
@@ -475,6 +476,9 @@ class ManualDeletionJobService:
                     )
                     await asyncio.to_thread(self._repository.save_job, job)
                     return
+                nas_proof = nas_ownership_proof(current_plan)
+                if nas_proof is not None:
+                    verified_event = replace(verified_event, manual_nas_proof=nas_proof)
                 job.progress_percent = max(job.progress_percent, 20)
                 job.message = "Preflight verified; starting cleanup."
                 await asyncio.to_thread(self._repository.save_job, job)
@@ -686,6 +690,15 @@ class DeletionExecutionFailure(RuntimeError):
     def __init__(self, message: str) -> None:
         super().__init__(message)
         self.message = message
+
+
+def nas_ownership_proof(plan: ProcessingResultResponse | ProcessingResult) -> str | None:
+    for action in plan.actions:
+        if (action.system, action.action) in {("radarr", "delete_movie"), ("sonarr", "delete_episode_file")}:
+            proof = action.details.get("nas_ownership_proof")
+            if isinstance(proof, str) and proof:
+                return proof
+    return None
 
 
 def plan_hash(plan: ProcessingResultResponse) -> str:

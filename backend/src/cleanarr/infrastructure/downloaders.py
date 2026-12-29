@@ -179,6 +179,12 @@ class MultiDownloaderClient:
             tuple((target.id, inventory) for target, inventory in zip(self._targets, inventories, strict=True)), hashes
         )
 
+    async def verified_content_inventories(self) -> Sequence[tuple[str, DownloaderContentInventory]]:
+        """Provide a complete private fleet snapshot for physical folder checks."""
+
+        assessment = await self._content_safety_assessment(())
+        return assessment.inventories if assessment.complete else ()
+
     async def _delete_target(
         self,
         target: DownloaderTarget,

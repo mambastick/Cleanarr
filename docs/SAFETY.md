@@ -31,7 +31,7 @@ The operation fails closed and records a structured skip when, for example:
 
 - provider identifiers conflict, or trusted Arr-derived paths conflict;
 - multiple Arr instances can own the same event without a unique resolution;
-- Arr history does not prove the download hash;
+- Arr history does not prove the download hash and the verified NFS import flow cannot establish independent ownership;
 - a torrent/file spans material outside the requested movie, series, season,
   or episode range;
 - paths are shared, a torrent is a pack, or cross-seeded content cannot be
@@ -78,12 +78,18 @@ Arr path names a folder in a different namespace. Only trusted manual selections
 derived from Arr carry an internal Arr-path marker for conflict checks; inbound
 webhooks cannot set that marker. Exact-path fallback remains a weak last resort.
 
-These checks compare reported POSIX paths and exact file lists. They do not
-inspect remote inodes or resolve different bind-mount/symlink aliases. Configure
-clients with a consistent path namespace; unresolved physical aliases must be
-kept outside mutation-enabled operation. Hardlinks can retain physical bytes,
-so no reclaimed-space guarantee is made. Windows/UNC and malformed paths are
-unknown. rTorrent reads `d.multicall2` and `download_list` with explicit target
+These checks compare reported paths and exact file lists. They cannot inspect
+remote inodes or resolve bind mounts, symlinks or Windows junctions. Keep
+unresolved physical aliases outside mutation-enabled operation. Hardlinks can
+retain physical bytes, so reclaimed space is unknown.
+
+A single qBittorrent downloader can report absolute Windows drive paths with
+ASCII names in one drive namespace. Overlap checks ignore letter case, while
+fresh target validation requires the same normalized spelling. UNC paths,
+DOS aliases, malformed paths, mixed drive or POSIX/Windows namespaces, and
+Windows inventories combined with other downloaders fail closed.
+
+rTorrent reads `d.multicall2` and `download_list` with explicit target
 `""` and view `main`, plus `directory.default`, within the existing 20,000-scope
 bound. Both normalized hash sets must agree, including every sibling; invalid
 IDs, duplicate IDs or mismatches fail closed. A base path equal to the default
@@ -110,6 +116,63 @@ nonempty base path strictly below its live
 `directory.default` root; root/no-subdirectory and paths outside that root are
 blocked for that rTorrent target rather than recursively removed by a directory
 fallback. They do not invalidate an otherwise complete outside-root inventory.
+
+
+## Manual deletion of an independent NFS movie
+
+For #60, a movie already imported into Radarr can be deleted without a download
+ID if CleanArr verifies that all enabled downloaders are independent of its
+folder. Set `NAS_IMPORT_ROOT` to the Radarr movie library directory on an NFS
+export mounted read-only in CleanArr. The movie must have its own folder under
+that root. CleanArr compares Radarr's movie file list and recognized sidecars,
+such as matching subtitles and NFO files, with the content of every registered
+torrent. It checks both paths and filesystem identities. Shared files, symlinks,
+nested mounts, unexpected files, and incomplete or changing evidence block
+deletion.
+
+If services report different paths for that export, set
+`NAS_RADARR_PATH_MAP_FILE` to a read-only JSON file in the CleanArr container.
+Use CleanArr profile IDs from the configuration export as keys. Each prefix on the left is the absolute POSIX
+path reported by that service. Each prefix on the right is the corresponding
+directory in CleanArr's verified NFS mount. Verify every mapping against the
+service mounts before enabling it. When this file is set, every reported
+Radarr, Sonarr and downloader path used by the check must match a prefix for
+its profile. Identity mappings are valid.
+
+```json
+{
+  "version": 1,
+  "radarr": {"radarr-profile-id": {"/movies": "/nas/library/movies"}},
+  "sonarr": {"sonarr-profile-id": {"/tv": "/nas/library/tv"}},
+  "downloaders": {"qbt-profile-id": {"/downloads": "/nas/downloads"}}
+}
+```
+
+In this example, the read-only NFS mount is `/nas` and
+`NAS_IMPORT_ROOT=/nas/library/movies`. For services that already report the same
+absolute paths as CleanArr, omit the map file.
+
+After single-item preview confirmation, CleanArr verifies the evidence again,
+deletes through Radarr and checks that both the movie record and folder are
+absent before cleaning up Seerr. Torrent entries are left alone. Batches and
+webhooks do not use this flow. To disable it, unset `NAS_IMPORT_ROOT` and restart
+CleanArr.
+
+## Manual removal of independent Sonarr season files on NFS
+
+The optional `NAS_SONARR_IMPORT_ROOT` enables the same read-only NFS namespace
+checks for a single manually selected Sonarr season with no download identity.
+The series folder must be directly inside that import root. The plan binds
+exact Sonarr episode file IDs and paths. It blocks a file referenced outside
+the selected season, a physical object found in a torrent, hardlinks, aliases,
+unregistered extra files and incomplete evidence. CleanArr targets only
+those episode files. Sonarr may remove directories that become empty
+depending on its settings.
+
+CleanArr repeats verification after confirmation. It removes individual files
+through Sonarr and verifies their absence before cleaning up Seerr. The normal
+torrent-backed workflow remains available. Unset `NAS_SONARR_IMPORT_ROOT` and
+restart to disable the optional mode.
 
 ## Preflight and mutation order
 

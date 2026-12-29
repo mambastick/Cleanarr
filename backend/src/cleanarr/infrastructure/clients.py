@@ -6,10 +6,12 @@ import asyncio
 import base64
 import math
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import PurePosixPath, PureWindowsPath
 from typing import Any
 from urllib.parse import quote, urlparse
+from uuid import UUID
 
 import httpx
 
@@ -469,6 +471,8 @@ class RadarrClient(JsonServiceClient):
 
     async def list_movies(self) -> Sequence[RadarrMovie]:
         payload = await self._request("GET", "/movie")
+        if not isinstance(payload, list):
+            raise ExternalServiceError("radarr", "Radarr returned an invalid movie catalogue.")
         return [
             RadarrMovie(
                 id=item["id"],
@@ -542,6 +546,17 @@ class RadarrClient(JsonServiceClient):
             )
             for item in records
         ]
+
+    async def list_movie_file_paths(self, movie_id: int) -> Sequence[str]:
+        payload = await self._request("GET", "/moviefile", params={"movieId": movie_id})
+        if not isinstance(payload, list) or len(payload) > MAX_CONTENT_INVENTORY_SCOPES:
+            raise ExternalServiceError("radarr", "Radarr returned an invalid movie file list.")
+        paths: list[str] = []
+        for item in payload:
+            if not isinstance(item, dict) or item.get("movieId") != movie_id or not isinstance(item.get("path"), str):
+                raise ExternalServiceError("radarr", "Radarr returned unverified movie file data.")
+            paths.append(item["path"])
+        return tuple(paths)
 
     async def list_download_history(self, download_id: str) -> Sequence[RadarrHistoryRecord]:
         """Return complete, bounded history selected by Radarr's downloadId filter."""
@@ -652,6 +667,9 @@ class NullRadarrClient:
     async def list_movie_history(self, movie_id: int) -> Sequence[RadarrHistoryRecord]:
         return []
 
+    async def list_movie_file_paths(self, movie_id: int) -> Sequence[str]:
+        return ()
+
     async def list_download_history(self, download_id: str) -> Sequence[RadarrHistoryRecord]:
         return []
 
@@ -705,6 +723,8 @@ class SonarrClient(JsonServiceClient):
 
     async def list_series(self) -> Sequence[SonarrSeries]:
         payload = await self._request("GET", "/series")
+        if not isinstance(payload, list):
+            raise ExternalServiceError("sonarr", "Sonarr returned an invalid series catalogue.")
         return [
             SonarrSeries(
                 id=item["id"],
@@ -790,6 +810,8 @@ class SonarrClient(JsonServiceClient):
 
     async def list_episode_files(self, series_id: int) -> Sequence[SonarrEpisodeFile]:
         payload = await self._request("GET", "/episodeFile", params={"seriesId": series_id})
+        if not isinstance(payload, list):
+            raise ExternalServiceError("sonarr", "Sonarr returned an invalid episode file list.")
         return [
             SonarrEpisodeFile(
                 id=item["id"],
@@ -1297,7 +1319,9 @@ class QbittorrentClient:
                 and safety_reason is None
                 and (
                     content_path is None
-                    or not content_scope_matches(assessment, safety_client_id, hash_value, content_path, exact=True)
+                    or not content_scope_matches(
+                        assessment, safety_client_id, hash_value, content_path, exact=True, allow_windows=True
+                    )
                 )
             ):
                 safety_reason = "ownership_unverifiable"
@@ -1376,7 +1400,7 @@ class QbittorrentClient:
             info_hash = aliases[0] if aliases else ""
             torrent_name = _safe_metadata_text(item.get("name"))
             raw_path = item.get("content_path")
-            path = validate_scope_path(raw_path, minimum_parts=2)
+            path = validate_scope_path(raw_path, minimum_parts=2, allow_windows=True)
             if info_hash and raw_path in (None, ""):
                 total_size = item.get("total_size")
                 if (
@@ -1398,7 +1422,7 @@ class QbittorrentClient:
                         )
                     )
                     continue
-                root = validate_scope_path(item.get("save_path"), minimum_parts=2)
+                root = validate_scope_path(item.get("save_path"), minimum_parts=2, allow_windows=True)
                 if root is not None:
                     scopes.append(
                         DownloaderContentScope(
@@ -1666,21 +1690,30 @@ class JellyfinServerClient(JsonServiceClient):
             if len(raw_items) != total:
                 raise ExternalServiceError("jellyfin", "Jellyfin returned an incomplete targeted lookup.")
             result: list[JellyfinItem] = []
+            requested_ids = {self._item_id_key(item_id): item_id for item_id in ids}
+            seen_ids: set[str] = set()
             for item in raw_items:
                 parsed = self._library_item(item)
-                if parsed is None:
+                if parsed is None or (include_types and parsed.type not in include_types):
                     raise ExternalServiceError("jellyfin", "Jellyfin returned invalid targeted lookup data.")
-                result.append(parsed)
-            requested_ids = set(ids)
-            returned_ids = [item.id for item in result]
-            if any(item_id not in requested_ids for item_id in returned_ids) or len(returned_ids) != len(
-                set(returned_ids)
-            ):
-                raise ExternalServiceError("jellyfin", "Jellyfin returned inconsistent targeted lookup items.")
+                key = self._item_id_key(parsed.id)
+                if key not in requested_ids or key in seen_ids:
+                    raise ExternalServiceError("jellyfin", "Jellyfin returned inconsistent targeted lookup items.")
+                seen_ids.add(key)
+                result.append(parsed if parsed.id == requested_ids[key] else replace(parsed, id=requested_ids[key]))
             return result
         result = await self._list_complete_items(include_types=include_types, request_kwargs=request_kwargs)
         provider_tokens = {provider_id.casefold() for provider_id in provider_ids}
         return [item for item in result if self._matches_provider_ids(item, provider_tokens)]
+
+    @staticmethod
+    def _item_id_key(item_id: str) -> str:
+        """Accept equivalent UUID spellings while keeping other IDs exact."""
+
+        try:
+            return UUID(item_id).hex
+        except ValueError:
+            return item_id
 
     async def _list_complete_items(
         self, *, include_types: Sequence[str], request_kwargs: dict[str, Any]
