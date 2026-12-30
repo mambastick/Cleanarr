@@ -149,6 +149,7 @@ def _cases(
         )
 
     movie = media("movies/Fixture Movie (2026)/Fixture Movie (2026).mp4")
+    neighbor = media("movies/Fixture Neighbor (2026)/Fixture Neighbor (2026).mp4")
     season_kept = episode("Fixture Kept Season", 1, 1)
     season_removed = episode("Fixture Removed Season", 1, 1)
     series_removed = episode("Fixture Removed Series", 1, 1)
@@ -210,6 +211,7 @@ def _cases(
             str(path)
             for path in (
                 movie,
+                neighbor,
                 season_kept,
                 season_kept.parent,
                 season_removed,
@@ -296,6 +298,7 @@ def _cases(
                 )
                 assert adapter.notifications == [str(catalogue_path)]
                 _until(lambda: str(absent_file) not in items())
+                assert str(neighbor) in items()
                 messages = _docker("logs", name).splitlines()[start:]
                 assert any(
                     f"({expected_scan}) will be refreshed." in row for row in messages

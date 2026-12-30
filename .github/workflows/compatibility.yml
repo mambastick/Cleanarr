@@ -85,4 +85,4 @@ jobs:
           sudo exportfs -i -o "rw,sync,no_subtree_check,all_squash,anonuid=$(id -u),anongid=$(id -g)" "127.0.0.1:${export_root}"
           sudo mount -t nfs -o ro,vers=4,actimeo=0 "127.0.0.1:${export_root}" "${mount_root}"
           findmnt --noheadings --output FSTYPE,VFS-OPTIONS --mountpoint "${mount_root}"
-          python compatibility/jellyfin_refresh.py "${export_root}" "${mount_root}"
+          PYTHONPATH="${GITHUB_WORKSPACE}/backend/src" python compatibility/jellyfin_refresh.py "${export_root}" "${mount_root}"

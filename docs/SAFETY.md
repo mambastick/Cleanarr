@@ -240,6 +240,8 @@ storage evidence. CleanArr sends `POST /Library/Media/Updated` once after checki
 physical absence of the selected movie or series folder or the exact Sonarr
 episode files. A failed or unverified refresh leaves the catalogue check available.
 On Jellyfin 10.11.11, a missing folder can make Jellyfin scan an existing parent.
+Jellyfin may skip an empty library folder and leave the catalogue entry until
+a library scan.
 
 For a Jellyfin-only deletion, a lost DELETE response triggers up to three
 reads by exact ID on the original connection within five seconds. Confirmed
