@@ -29,6 +29,7 @@ from cleanarr.application.deletion_persistence import (
     DestructiveIdempotencyRecord,
     display_name_fallback,
 )
+from cleanarr.application.jellyfin_refresh import bind_manual_refresh
 from cleanarr.domain import ActionStatus, FailureReason, MediaDeletionEvent, OverallStatus, ProcessingResult
 from cleanarr.redaction import redact_sensitive_text
 
@@ -146,6 +147,7 @@ _DEPENDENCY_SKIP_ACTIONS = frozenset(
         "cleanup_season",
         "delete_episode_scope",
         "delete_item",
+        "check_jellyfin_catalogue",
     }
 )
 _SAFE_RETAINED_SKIP_REASON_VALUES = frozenset(reason.value for reason in _SAFE_RETAINED_SKIP_REASONS)
@@ -476,6 +478,7 @@ class ManualDeletionJobService:
                     )
                     await asyncio.to_thread(self._repository.save_job, job)
                     return
+                verified_event = bind_manual_refresh(verified_event, current_plan)
                 nas_proof = nas_ownership_proof(current_plan)
                 if nas_proof is not None:
                     verified_event = replace(verified_event, manual_nas_proof=nas_proof)
@@ -509,6 +512,7 @@ class ManualDeletionJobService:
                     for action in result.actions
                     if action.status in {ActionStatus.SKIPPED, ActionStatus.IGNORED}
                     and _action_reason(action) not in _SAFE_RETAINED_SKIP_REASON_VALUES
+                    and not _jellyfin_catalogue_advisory(action)
                 ),
                 None,
             )
@@ -784,7 +788,7 @@ def _execution_result_block_code(plan: ProcessingResultResponse) -> str | None:
         if action.status is ActionStatus.IGNORED:
             return "unsafe_result"
         if action.status is ActionStatus.SKIPPED:
-            if reason in _SAFE_RETAINED_SKIP_REASON_VALUES:
+            if reason in _SAFE_RETAINED_SKIP_REASON_VALUES or _jellyfin_catalogue_advisory(action):
                 continue
             # Strategies add dependent cleanup placeholders after a failed
             # downloader operation.  They are execution errors rather than
@@ -831,6 +835,15 @@ def _execution_result_retryable(plan: ProcessingResultResponse) -> bool:
 def _action_reason(action: ActionResultResponse) -> str | None:
     reason = action.reason
     return getattr(reason, "value", reason) if reason is not None else None
+
+
+def _jellyfin_catalogue_advisory(action: ActionResultResponse) -> bool:
+    return (
+        action.system == "jellyfin"
+        and action.action == "check_jellyfin_catalogue"
+        and action.status is ActionStatus.SKIPPED
+        and action.reason in {FailureReason.JELLYFIN_CATALOGUE_PENDING, FailureReason.JELLYFIN_CATALOGUE_UNVERIFIED}
+    )
 
 
 def _is_read_preflight_action(action: str) -> bool:

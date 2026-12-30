@@ -62,6 +62,10 @@ class FailureReason(StrEnum):
     SOURCE_UNVERIFIABLE = "source_unverifiable"
     SOURCE_SCOPE_INCOMPLETE = "source_scope_incomplete"
     SOURCE_PARENT_UNVERIFIABLE = "source_parent_unverifiable"
+    JELLYFIN_CATALOGUE_PENDING = "jellyfin_catalogue_pending"
+    JELLYFIN_CATALOGUE_UNVERIFIED = "jellyfin_catalogue_unverified"
+    JELLYFIN_DELETE_OUTCOME_UNKNOWN = "jellyfin_delete_outcome_unknown"
+    JELLYFIN_ABSENT_AFTER_RESPONSE_LOSS = "jellyfin_absent_after_response_loss"
     SEEDING_POLICY = "seeding_policy"
 
 
@@ -83,6 +87,18 @@ class MediaFingerprint:
 
 
 @dataclass(frozen=True)
+class JellyfinRefreshTarget:
+    """Confirmed catalogue notification and scoped file-removal evidence."""
+
+    item_id: str
+    server_id: str
+    path: str
+    removal_paths: tuple[str, ...]
+    storage_proof: str
+    episode_file_ids: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True)
 class MediaDeletionEvent:
     """Single deletion event derived from the webhook."""
 
@@ -99,6 +115,8 @@ class MediaDeletionEvent:
     occurred_at: datetime | None = None
     manual_nas_proof: str | None = None
     source_episode_tvdb_id: int | None = None
+    jellyfin_server_id: str | None = None
+    manual_jellyfin_refresh: JellyfinRefreshTarget | None = None
 
     @property
     def is_item_deleted(self) -> bool:
@@ -185,6 +203,7 @@ class JellyfinItem:
     imdb_id: str | None = None
     parent_id: str | None = None
     season_number: int | None = None
+    path: str | None = None
 
 
 @dataclass(frozen=True)

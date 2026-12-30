@@ -313,6 +313,8 @@ def encode_persisted_event(event: MediaDeletionEvent) -> str:
         "episode_end_number": event.episode_end_number,
         "occurred_at": _json_datetime(event.occurred_at),
     }
+    if event.jellyfin_server_id is not None:
+        payload["jellyfin_server_id"] = event.jellyfin_server_id
     path_namespace = getattr(event.fingerprint, "path_namespace", None)
     if path_namespace == "arr":
         payload["path_namespace"] = "arr"
@@ -346,6 +348,7 @@ def decode_persisted_event(value: str) -> MediaDeletionEvent:
         episode_number=payload.get("episode_number"),
         episode_end_number=payload.get("episode_end_number"),
         occurred_at=datetime.fromisoformat(occurred_at) if occurred_at is not None else None,
+        jellyfin_server_id=payload.get("jellyfin_server_id"),
     )
 
 

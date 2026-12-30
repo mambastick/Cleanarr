@@ -156,7 +156,7 @@ async def _verify_removed(root: Path, paths: Sequence[Path], proof: str) -> bool
             except FileNotFoundError:
                 continue
             return False
-        return True
+        return _verify_mount(root) == mount
 
     try:
         async with asyncio.timeout(8):
@@ -522,5 +522,47 @@ class NasSeasonOwnership:
     async def removal_verified(self, paths: Sequence[str], proof: str) -> bool:
         try:
             return await _verify_removed(_path(self._root), tuple(_path(path) for path in paths), proof)
+        except ValueError:
+            return False
+
+
+class SharedRemovalVerification:
+    """Observe approved removals on a read-only NFS tree shared with Arr and Jellyfin."""
+
+    def __init__(self, root: str) -> None:
+        self._root = root
+
+    async def capture(self, paths: Sequence[str], *, catalogue_path: str, directories: bool) -> str | None:
+        def capture() -> str:
+            root = _path(self._root)
+            mount = _verify_mount(root)
+            device = root.stat().st_dev
+            requested = [*paths, catalogue_path]
+            manifest = []
+            for index, raw in enumerate(requested):
+                path = _path(raw)
+                if path == root or not path.is_relative_to(root):
+                    raise ValueError("The target crosses the configured root.")
+                info = _stat_on_mount(path, mount, device)
+                if index < len(paths):
+                    expected_kind = stat.S_ISDIR if directories else stat.S_ISREG
+                    if not expected_kind(info.st_mode):
+                        raise ValueError("The target has an unexpected filesystem type.")
+                elif not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
+                    raise ValueError("Jellyfin reported an unsupported path.")
+                manifest.append((raw, info.st_dev, info.st_ino, info.st_ctime_ns))
+            if _verify_mount(root) != mount:
+                raise ValueError("The NFS mount changed.")
+            fingerprint = hashlib.sha256(json.dumps(manifest, separators=(",", ":")).encode()).hexdigest()
+            return f"{mount.identity}:{fingerprint}"
+
+        try:
+            return await asyncio.wait_for(asyncio.to_thread(capture), timeout=5)
+        except (OSError, ValueError, TimeoutError):
+            return None
+
+    async def removal_verified(self, paths: Sequence[str], proof: str) -> bool:
+        try:
+            return bool(paths) and await _verify_removed(_path(self._root), tuple(map(_path, paths)), proof)
         except ValueError:
             return False

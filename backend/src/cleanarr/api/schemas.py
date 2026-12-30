@@ -40,6 +40,7 @@ class JellyfinWebhookPayload(BaseModel):
     episode_number: int | None = None
     episode_end_number: int | None = None
     occurred_at: datetime | None = None
+    jellyfin_server_id: str | None = Field(default=None, max_length=64)
 
     @field_validator("occurred_at", mode="before")
     @classmethod
@@ -93,6 +94,7 @@ class JellyfinWebhookPayload(BaseModel):
             episode_number=self.episode_number,
             episode_end_number=self.episode_end_number,
             occurred_at=self.occurred_at,
+            jellyfin_server_id=self.jellyfin_server_id,
         )
 
     @classmethod
@@ -114,6 +116,7 @@ class JellyfinWebhookPayload(BaseModel):
             episode_number=event.episode_number,
             episode_end_number=event.episode_end_number,
             occurred_at=event.occurred_at,
+            jellyfin_server_id=event.jellyfin_server_id,
         )
 
 

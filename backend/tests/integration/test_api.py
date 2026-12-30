@@ -13,9 +13,11 @@ from uuid import uuid4
 import pytest
 import respx
 from fastapi import FastAPI
-from httpx import ASGITransport, AsyncClient, Request, Response
+from httpx import ASGITransport, AsyncClient, ReadTimeout, Request, Response
 
 from cleanarr.api.app import create_app
+from cleanarr.api.schemas import JellyfinWebhookPayload
+from cleanarr.application import jellyfin_deletion
 from cleanarr.application.deletion_events import event_key_for
 from cleanarr.application.service import CascadeDeletionService
 from cleanarr.application.strategies import DeletionStrategyFactory
@@ -529,6 +531,167 @@ async def test_jellyfin_only_movie_preview_is_narrow_and_mutation_free(tmp_path:
         }
     ]
     assert jellyfin.deleted_item_ids == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("outcome", "job_status", "action_status", "reason", "catalogue_state", "reads"),
+    [
+        ("ack", "completed", "deleted", None, None, 0),
+        ("late_absent", "completed", "already_absent", "jellyfin_absent_after_response_loss", "absent", 2),
+        ("gateway_timeout", "completed", "already_absent", "jellyfin_absent_after_response_loss", "absent", 1),
+        ("present", "failed", "failed", "jellyfin_delete_outcome_unknown", "present", 3),
+        ("unavailable", "failed", "failed", "jellyfin_delete_outcome_unknown", "unverified", 3),
+        ("ambiguous", "failed", "failed", "jellyfin_delete_outcome_unknown", "unverified", 3),
+    ],
+)
+async def test_jellyfin_only_job_reconciles_a_lost_delete_response_without_replay(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: str,
+    job_status: str,
+    action_status: str,
+    reason: str | None,
+    catalogue_state: str | None,
+    reads: int,
+) -> None:
+    monkeypatch.setattr(jellyfin_deletion, "_RECHECK_DELAYS_SECONDS", (0, 0, 0))
+    item_id, server_id = uuid4().hex, uuid4().hex
+    container = FakeContainer(FakeService(results=[]), db_path=tmp_path / "cleanarr.db")
+    container.config.general.dry_run = False
+    jellyfin = JellyfinServerClient(base_url="http://jellyfin", api_key="test-key", timeout_seconds=0.1)
+    container.jellyfin_server = jellyfin  # type: ignore[attr-defined]
+    item = {"Id": item_id, "Name": "Disposable movie", "Type": "Movie"}
+    lookup_ids = []
+
+    def list_items(request: Request) -> Response:
+        ids = request.url.params.get("Ids")
+        if ids is None:
+            return Response(200, json={"Items": [item], "TotalRecordCount": 1})
+        lookup_ids.append(ids)
+        if outcome == "gateway_timeout" or (outcome == "late_absent" and len(lookup_ids) == 2):
+            return Response(200, json={"Items": [], "TotalRecordCount": 0})
+        if outcome == "unavailable":
+            return Response(503)
+        if outcome == "ambiguous":
+            return Response(200, json={"Items": [], "TotalRecordCount": 1})
+        return Response(200, json={"Items": [item], "TotalRecordCount": 1})
+
+    def delete_item(request: Request) -> Response:
+        if outcome == "ack":
+            return Response(204)
+        if outcome == "gateway_timeout":
+            return Response(504)
+        raise ReadTimeout("a lost response", request=request)
+
+    app = create_app(container=container)
+    request = {"item_type": "Movie", "jellyfin_item_id": item_id, "jellyfin_only": True}
+    headers = {"X-Admin-Token": "admin-token"}
+    try:
+        with respx.mock(assert_all_called=True) as http:
+            http.get("http://jellyfin/System/Info").respond(200, json={"Id": server_id})
+            http.get(host="jellyfin", path="/Items").mock(side_effect=list_items)
+            deletion = http.delete(f"http://jellyfin/Items/{item_id}").mock(side_effect=delete_item)
+            async with app_client(app) as client:
+                preview = await client.post("/api/actions/delete/preview", headers=headers, json=request)
+                assert preview.status_code == 200
+                queued = await client.post(
+                    "/api/actions/delete/jobs",
+                    headers=headers,
+                    json={
+                        **request,
+                        "confirmed_plan_hash": preview.json()["plan_hash"],
+                        "idempotency_key": str(uuid4()),
+                    },
+                )
+                assert queued.status_code == 202
+                async with asyncio.timeout(4):
+                    while True:
+                        value = await client.get(f"/api/actions/delete/jobs/{queued.json()['id']}", headers=headers)
+                        result = value.json()
+                        if result["status"] in {"completed", "failed"}:
+                            break
+                        await asyncio.sleep(0.01)
+            action = result["result"]["actions"][0]
+            assert result["status"] == job_status
+            assert result["attempt_count"] == 1
+            assert result["next_retry_at"] is None
+            assert action["status"] == action_status
+            assert action["reason"] == reason
+            assert action["details"].get("catalogue_state") == catalogue_state
+            assert action["details"]["jellyfin_server_id"] == server_id
+            assert action["details"]["delete_outcome"] == ("acknowledged" if outcome == "ack" else "timeout")
+            if outcome == "gateway_timeout":
+                assert action["details"]["delete_http_status"] == 504
+            assert lookup_ids == [item_id] * reads
+            assert deletion.call_count == 1
+    finally:
+        await jellyfin.close()
+
+
+@pytest.mark.asyncio
+async def test_jellyfin_webhook_arriving_before_manual_result_is_correlated_and_deduplicated(tmp_path: Path) -> None:
+    item_id, server_id = uuid4().hex, uuid4().hex
+    started_delete = asyncio.Event()
+    respond_to_delete = asyncio.Event()
+
+    class BlockingDelete(FakeJellyfinDeletionClient):
+        async def get_server_id(self) -> str:
+            return server_id
+
+        async def delete_item(self, item_id: str) -> None:
+            await super().delete_item(item_id)
+            started_delete.set()
+            await respond_to_delete.wait()
+
+    base = {
+        "notification_type": "ItemDeleted",
+        "item_type": "Movie",
+        "item_id": item_id,
+        "name": "Disposable movie",
+        "jellyfin_server_id": server_id,
+    }
+    external = {**base, "jellyfin_server_id": uuid4().hex}
+    external_event = JellyfinWebhookPayload.model_validate(external).to_domain()
+    service = FakeService(results=[ProcessingResult(event=external_event, status=OverallStatus.SUCCESS, actions=())])
+    container = FakeContainer(service, db_path=tmp_path / "cleanarr.db")
+    container.config.general.dry_run = False
+    jellyfin = BlockingDelete([JellyfinItem(id=item_id, name="Disposable movie", type="Movie")])
+    container.jellyfin_server = jellyfin  # type: ignore[attr-defined]
+    app = create_app(container=container)
+    request = {"item_type": "Movie", "jellyfin_item_id": item_id, "jellyfin_only": True}
+    admin = {"X-Admin-Token": "admin-token"}
+    webhook = {"X-Webhook-Token": "secret-token"}
+
+    async with app_client(app) as client:
+        preview = await client.post("/api/actions/delete/preview", headers=admin, json=request)
+        confirmed = {**request, "confirmed_plan_hash": preview.json()["plan_hash"]}
+        async with asyncio.timeout(4):
+            async with asyncio.TaskGroup() as tasks:
+                deletion = tasks.create_task(client.post("/api/actions/delete", headers=admin, json=confirmed))
+                await started_delete.wait()
+                payload = {**base, "occurred_at": datetime.now(UTC).isoformat()}
+                delivery = tasks.create_task(client.post("/webhook/jellyfin", json=payload, headers=webhook))
+                await asyncio.sleep(0)
+                assert not delivery.done()
+                respond_to_delete.set()
+
+        result = deletion.result()
+        echo = delivery.result()
+        assert result.status_code == echo.status_code == 200
+        assert echo.json()["results"][0]["correlation_id"] == result.json()["correlation_id"]
+        assert echo.json()["results"][0]["actions"][0]["action"] == "correlate_manual_deletion"
+        assert len(await app.state.activity_store.snapshot()) == 1
+        assert service.seen_events == []
+
+        duplicate = await client.post("/webhook/jellyfin", json=payload, headers=webhook)
+        assert duplicate.json() == echo.json()
+        delivery_external = await client.post("/webhook/jellyfin", json={**payload, **external}, headers=webhook)
+        assert delivery_external.status_code == 200
+        assert len(service.seen_events) == 1
+        assert service.seen_events[0].jellyfin_server_id == external["jellyfin_server_id"]
+        assert len(await app.state.activity_store.snapshot()) == 2
+        assert jellyfin.deleted_item_ids == [item_id]
 
 
 @pytest.mark.asyncio

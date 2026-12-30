@@ -680,6 +680,19 @@ numbering must agree. Requests covering a whole season remain in Seerr when
 the episode season was recovered this way. Ambiguous or missing evidence and
 multi-episode ranges retain the existing block.
 
+## v2.1.3 maintenance scope · #71 and #72
+
+Keep filesystem removal in Radarr or Sonarr for an Arr-backed manual cleanup.
+CleanArr can observe the selected Jellyfin UUID while Jellyfin updates its
+catalogue on a scan. For direct Jellyfin deletion, verify catalogue absence
+after a lost response using bounded reads. Preserve an unknown outcome when
+absence cannot be established and block automatic replay.
+
+For #72, manual Arr cleanup can notify Jellyfin of an exact catalogue path
+after confirming physical absence on an explicitly shared read-only NFS tree.
+The preview binds the notification target. Jellyfin selects the existing
+folder to scan, which may be a parent of the supplied path.
+
 ## Release branches
 
 `main` holds the code of the latest published stable release. Each new

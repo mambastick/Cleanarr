@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     nas_import_root: str | None = Field(default=None, alias="NAS_IMPORT_ROOT")
     nas_radarr_path_map_file: str | None = Field(default=None, alias="NAS_RADARR_PATH_MAP_FILE")
     nas_sonarr_import_root: str | None = Field(default=None, alias="NAS_SONARR_IMPORT_ROOT")
+    jellyfin_refresh_shared_root: str | None = Field(default=None, alias="JELLYFIN_REFRESH_SHARED_ROOT")
     jellyfin_language: str = Field(default="en", alias="JELLYFIN_LANGUAGE")
     ui_language: str = Field(default="en", alias="UI_LANGUAGE")
     sso_mode: SSOAuthMode = Field(default=SSOAuthMode.PASSWORD_ONLY, alias="SSO_MODE")

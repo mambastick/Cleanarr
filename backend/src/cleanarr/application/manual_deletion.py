@@ -6,7 +6,10 @@ import asyncio
 import inspect
 import logging
 from collections.abc import Callable, Sequence
+from dataclasses import asdict, replace
+from datetime import UTC, datetime
 from math import isqrt
+from time import monotonic
 from typing import Protocol
 
 from cleanarr.application.deletion_jobs import (
@@ -15,6 +18,18 @@ from cleanarr.application.deletion_jobs import (
     nas_ownership_proof,
 )
 from cleanarr.application.deletion_models import ManualDeleteJobPhase, ManualDeleteRequest, ProcessingResultResponse
+from cleanarr.application.jellyfin_deletion import (
+    JellyfinDeletionPort,
+    delete_jellyfin_only,
+    jellyfin_server_id,
+    observe_arr_catalogue,
+    planned_catalogue_check,
+)
+from cleanarr.application.jellyfin_refresh import (
+    RemovalVerificationPort,
+    capture_jellyfin_refresh_target,
+    request_jellyfin_refresh,
+)
 from cleanarr.application.library_identity import matching_jellyfin_items, matching_jellyfin_seasons
 from cleanarr.application.ports import RadarrClientPort, SonarrClientPort
 from cleanarr.application.resolver import StrictMovieResolver
@@ -65,14 +80,6 @@ class ManualDeletionNotFoundError(ManualDeletionResolutionError, LookupError):
     """The explicitly selected Arr item no longer exists."""
 
 
-class JellyfinDeletionPort(Protocol):
-    """Minimal downstream port needed after an otherwise safe manual cascade."""
-
-    async def list_items(self, *, include_types: list[str]) -> Sequence[JellyfinItem]: ...
-
-    async def delete_item(self, item_id: str) -> None: ...
-
-
 class ActivityRecorderPort(Protocol):
     """Persist an application result without coupling orchestration to storage."""
 
@@ -92,6 +99,7 @@ class ManualDeletionService:
         is_dry_run: Callable[[], bool],
         activity_recorder: ActivityRecorderPort,
         config: Callable[[], RuntimeConfig] | None = None,
+        refresh_storage: RemovalVerificationPort | None = None,
     ) -> None:
         self._radarr = radarr
         self._sonarr = sonarr
@@ -100,6 +108,7 @@ class ManualDeletionService:
         self._is_dry_run = is_dry_run
         self._activity_recorder = activity_recorder
         self._config = config
+        self._refresh_storage = refresh_storage
 
     async def resolve(self, payload: ManualDeleteRequest) -> MediaDeletionEvent:
         """Resolve an explicit library selection into one stable deletion event."""
@@ -325,21 +334,28 @@ class ManualDeletionService:
 
         strategy = self._strategy_factory().for_item_type(event.item_type, dry_run=True)
         result = await strategy.handle(event)
-        if payload.jellyfin_item_id and nas_ownership_proof(result) is None:
+        if payload.jellyfin_item_id:
             blocked = _source_cleanup_blocked(result)
-            result = with_jellyfin_action(
-                result,
-                ActionResult(
-                    system="jellyfin",
-                    action="delete_item",
-                    status=ActionStatus.SKIPPED if blocked else ActionStatus.DRY_RUN,
-                    reason=FailureReason.DOWNSTREAM_ERROR if blocked else None,
-                    message="Kept the Jellyfin item because downstream cleanup is blocked."
-                    if blocked
-                    else "Would remove the selected item from Jellyfin after downstream cleanup succeeds.",
-                    details={"jellyfin_item_id": payload.jellyfin_item_id},
-                ),
-            )
+            target = None
+            if not blocked and payload.library_resource_id is not None and self._refresh_storage is not None:
+                target = await capture_jellyfin_refresh_target(
+                    self._jellyfin(),
+                    self._refresh_storage,
+                    self._sonarr(),
+                    event,
+                    result,
+                    item_id=payload.jellyfin_item_id,
+                    sonarr_series_id=payload.sonarr_series_id,
+                )
+            if target is not None or nas_ownership_proof(result) is None:
+                action = planned_catalogue_check(payload.jellyfin_item_id, blocked=blocked)
+                if target is not None:
+                    action = replace(
+                        action,
+                        message="Would notify Jellyfin of the verified path after confirming file removal.",
+                        details={**action.details, "jellyfin_refresh": asdict(target)},
+                    )
+                result = with_jellyfin_action(result, action)
         return ProcessingResultResponse.from_domain(result)
 
     async def execute(
@@ -375,76 +391,61 @@ class ManualDeletionService:
                 item_name,
             )
 
+        refresh_target = event.manual_jellyfin_refresh
+        item_id = payload.jellyfin_item_id if event.manual_nas_proof is None or refresh_target is not None else None
+        dry_run = self._is_dry_run()
+        jellyfin = self._jellyfin() if item_id and not dry_run else None
+        server_id = (
+            await jellyfin_server_id(jellyfin)
+            if jellyfin is not None and payload.library_resource_id is not None
+            else None
+        )
+        started_at = datetime.now(UTC)
+        started = monotonic()
         with observe_actions(report_action):
             result = await strategy.handle(event)
+        if not dry_run:
+            _logger.info(
+                "Manual deletion phase=arr_cascade correlation_id=%s item_id=%s elapsed_ms=%s outcome=%s",
+                result.correlation_id,
+                event.item_id,
+                round((monotonic() - started) * 1000),
+                result.status.value,
+            )
 
-        jellyfin_item_id = payload.jellyfin_item_id if event.manual_nas_proof is None else None
-        source_cleanup_blocked = _source_cleanup_blocked(result)
-        if jellyfin_item_id and source_cleanup_blocked:
-            result = with_jellyfin_action(
-                result,
-                ActionResult(
-                    system="jellyfin",
-                    action="delete_item",
-                    status=ActionStatus.SKIPPED,
-                    message="Kept the Jellyfin item because downstream cleanup is blocked.",
-                    reason=FailureReason.DOWNSTREAM_ERROR,
-                    details={"jellyfin_item_id": jellyfin_item_id},
-                ),
-            )
-        elif jellyfin_item_id and self._is_dry_run():
-            result = with_jellyfin_action(
-                result,
-                ActionResult(
-                    system="jellyfin",
-                    action="delete_item",
-                    status=ActionStatus.DRY_RUN,
-                    message="Would remove the selected item from Jellyfin after downstream cleanup succeeds.",
-                    details={"jellyfin_item_id": jellyfin_item_id},
-                ),
-            )
-        elif jellyfin_item_id and result.status is OverallStatus.PARTIAL_FAILURE:
-            result = with_jellyfin_action(
-                result,
-                ActionResult(
-                    system="jellyfin",
-                    action="delete_item",
-                    status=ActionStatus.SKIPPED,
-                    message="Kept the Jellyfin item because downstream cleanup did not finish safely.",
-                    reason=FailureReason.DOWNSTREAM_ERROR,
-                    details={"jellyfin_item_id": jellyfin_item_id},
-                ),
-            )
-        elif jellyfin_item_id:
-            report(ManualDeleteJobPhase.JELLYFIN, 92, "Removing the item from Jellyfin.", item_name)
-            try:
-                await self._jellyfin().delete_item(jellyfin_item_id)
-            except Exception as exc:  # noqa: BLE001
-                _logger.warning("Failed to delete a Jellyfin item after cascade deletion: %s", type(exc).__name__)
-                result = with_jellyfin_action(
-                    result,
-                    ActionResult(
-                        system="jellyfin",
-                        action="delete_item",
-                        status=ActionStatus.FAILED,
-                        message="Could not remove the selected item from Jellyfin.",
-                        reason=FailureReason.DOWNSTREAM_ERROR,
-                        details={"jellyfin_item_id": jellyfin_item_id, "error": str(exc)},
-                    ),
-                )
+        if item_id:
+            blocked = _source_cleanup_blocked(result)
+            if blocked or jellyfin is None:
+                action = planned_catalogue_check(item_id, blocked=blocked)
             else:
-                result = with_jellyfin_action(
-                    result,
-                    ActionResult(
-                        system="jellyfin",
-                        action="delete_item",
-                        status=ActionStatus.DELETED,
-                        message="Removed the selected item from Jellyfin.",
-                        details={"jellyfin_item_id": jellyfin_item_id},
-                    ),
+                report(ManualDeleteJobPhase.JELLYFIN, 92, "Checking the Jellyfin catalogue.", item_name)
+                refresh_outcome = None
+                if (
+                    refresh_target is not None
+                    and self._refresh_storage is not None
+                    and refresh_target.item_id == item_id
+                ):
+                    refresh_outcome = await request_jellyfin_refresh(
+                        jellyfin, self._refresh_storage, refresh_target, result
+                    )
+                action = await observe_arr_catalogue(
+                    jellyfin,
+                    item_id,
+                    event.item_type,
+                    result.correlation_id,
+                    server_id=server_id if _arr_removal_acknowledged(result) else None,
+                    started_at=started_at,
                 )
-        else:
-            report(ManualDeleteJobPhase.RECORDING, 95, "Finalizing the background task.", item_name)
+                if refresh_outcome is not None and refresh_target is not None:
+                    action = replace(
+                        action,
+                        details={
+                            **action.details,
+                            "jellyfin_refresh_path": refresh_target.path,
+                            "jellyfin_refresh_outcome": refresh_outcome,
+                        },
+                    )
+            result = with_jellyfin_action(result, action)
 
         report(ManualDeleteJobPhase.RECORDING, 97, "Saving the cleanup result to activity history.", item_name)
         value = payload.display_name or event.name or payload.item_type.value
@@ -461,41 +462,20 @@ class ManualDeletionService:
         report(ManualDeleteJobPhase.JELLYFIN, 80, "Removing the selected movie from Jellyfin only.", event.name)
         await _flush_deletion_progress(report)
         if self._is_dry_run():
-            action = ActionResult(
-                system="jellyfin",
-                action="delete_item",
-                status=ActionStatus.DRY_RUN,
-                message="Would remove only the selected movie from Jellyfin. No Arr or torrent records will change.",
-                details={"jellyfin_item_id": payload.jellyfin_item_id, "scope": "jellyfin_only"},
-            )
-            status = OverallStatus.SUCCESS
+            result = (await self.preview(payload, event)).to_domain(event)
         else:
-            try:
-                assert payload.jellyfin_item_id is not None
-                await self._jellyfin().delete_item(payload.jellyfin_item_id)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:  # noqa: BLE001 - downstream failure is persisted for review
-                _logger.warning("Failed to delete a verified Jellyfin-only movie: %s", type(exc).__name__)
-                action = ActionResult(
-                    system="jellyfin",
-                    action="delete_item",
-                    status=ActionStatus.FAILED,
-                    message="Could not remove the selected movie from Jellyfin.",
-                    reason=FailureReason.DOWNSTREAM_ERROR,
-                    details={"jellyfin_item_id": payload.jellyfin_item_id, "scope": "jellyfin_only"},
-                )
-                status = OverallStatus.PARTIAL_FAILURE
-            else:
-                action = ActionResult(
-                    system="jellyfin",
-                    action="delete_item",
-                    status=ActionStatus.DELETED,
-                    message="Removed the selected movie from Jellyfin. No Arr or torrent records were changed.",
-                    details={"jellyfin_item_id": payload.jellyfin_item_id, "scope": "jellyfin_only"},
-                )
-                status = OverallStatus.SUCCESS
-        result = ProcessingResult(event=event, status=status, actions=(action,))
+            item_id = event.item_id.removeprefix("manual:jellyfin:")
+            if (
+                item_id == event.item_id
+                or payload.jellyfin_item_id is None
+                or item_id.casefold() != payload.jellyfin_item_id.strip().casefold()
+            ):
+                raise LibraryItemChangedError()
+            result = ProcessingResult(event=event, status=OverallStatus.SUCCESS, actions=())
+            result = with_jellyfin_action(
+                result,
+                await delete_jellyfin_only(self._jellyfin(), item_id, result.correlation_id),
+            )
         value = payload.display_name or event.name or payload.item_type.value
         report(ManualDeleteJobPhase.RECORDING, 97, "Saving the Jellyfin-only result to activity history.", event.name)
         await self._activity_recorder.record(result, display_name=value)
@@ -600,5 +580,15 @@ def _source_cleanup_blocked(result: ProcessingResult) -> bool:
             action.reason in {FailureReason.PACK_TORRENT, FailureReason.SHARED_FILE}
             or action.reason not in _SAFE_RETAINED_SKIP_REASONS
         )
+        for action in result.actions
+    )
+
+
+def _arr_removal_acknowledged(result: ProcessingResult) -> bool:
+    """Check for an acknowledged, scoped Arr deletion request."""
+    return result.status is OverallStatus.SUCCESS and any(
+        (action.system, action.action)
+        in {("radarr", "delete_movie"), ("sonarr", "delete_series"), ("sonarr", "delete_episode_file")}
+        and action.status is ActionStatus.DELETED
         for action in result.actions
     )

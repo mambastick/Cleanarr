@@ -9,7 +9,7 @@ export const detailedPlan: DashboardProcessingResult = {
     { system: "sonarr", action: "delete_series", status: "dry_run", message: "PRIVATE", reason: null, details: { series_id: 201, title: "Example Series", path: "/media/series/Example Series", sonarr_instance_id: "fixture-sonarr", sonarr_instance_name: "Sonarr · Series" } },
     ...[71, 72].map((id) => ({ system: "seerr", action: "delete_request", status: "dry_run" as const, message: "PRIVATE", reason: null, details: { request_id: id } })),
     { system: "seerr", action: "delete_media", status: "dry_run", message: "PRIVATE", reason: null, details: { media_id: 90 } },
-    { system: "jellyfin", action: "delete_item", status: "dry_run", message: "PRIVATE", reason: null, details: { jellyfin_item_id: "fixture-series" } },
+    { system: "jellyfin", action: "check_jellyfin_catalogue", status: "dry_run", message: "PRIVATE", reason: null, details: { jellyfin_item_id: "fixture-series" } },
   ],
 }
 

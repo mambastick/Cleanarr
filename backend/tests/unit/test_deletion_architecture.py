@@ -6,6 +6,7 @@ import ast
 import hashlib
 import json
 import sqlite3
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
@@ -78,14 +79,17 @@ def test_sqlite_deletion_repository_preserves_legacy_rows_and_persisted_codecs(t
     event = _event()
     plan = _plan(event)
 
-    expected_event_json = JellyfinWebhookPayload.from_domain(event).model_dump_json()
+    expected_event_json = JellyfinWebhookPayload.from_domain(event).model_dump_json(exclude={"jellyfin_server_id"})
     assert encode_persisted_event(event) == expected_event_json
     assert decode_persisted_event(expected_event_json) == event
-    canonical_payload = JellyfinWebhookPayload.from_domain(event).model_dump(mode="json")
+    canonical_payload = json.loads(expected_event_json)
     expected_event_key = hashlib.sha256(
         json.dumps(canonical_payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode()
     ).hexdigest()
     assert event_key_for(event) == expected_event_key
+    attributed = replace(event, jellyfin_server_id=uuid4().hex)
+    assert decode_persisted_event(encode_persisted_event(attributed)) == attributed
+    assert event_key_for(attributed) != expected_event_key
 
     request = ManualDeleteRequest(item_type=ItemType.MOVIE, radarr_movie_id=42)
     job = DeletionJobRecord(

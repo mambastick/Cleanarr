@@ -34,6 +34,7 @@ JELLYFIN_GENERIC_TEMPLATE = """{
   "notification_type": "{{json_encode NotificationType}}",
   "item_type": "{{json_encode ItemType}}",
   "item_id": "{{json_encode ItemId}}",
+  "jellyfin_server_id": {{#if_exist ServerId}}"{{json_encode ServerId}}"{{else}}null{{/if_exist}},
   "name": "{{json_encode Name}}",
   "path": null,
   "tmdb_id": {{#if_exist Provider_tmdb}}{{Provider_tmdb}}{{else}}null{{/if_exist}},
@@ -131,6 +132,9 @@ class ActivityStore:
 
     async def snapshot(self, limit: int = 200) -> list[ActivityRecord]:
         return await asyncio.to_thread(self._snapshot_sync, limit)
+
+    async def recent_results(self) -> list[ProcessingResultResponse]:
+        return [record.result for record in await self.snapshot()]
 
     def _metric_counts_sync(self) -> Counter[tuple[str, str]]:
         with _connect(self._db_path) as conn:

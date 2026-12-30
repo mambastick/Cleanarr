@@ -243,3 +243,28 @@ async def test_container_paths_cannot_hide_unverified_torrent_storage(nas, uses_
     assert radarr.deleted_movie_ids == []
     assert seerr.deleted_media_ids == []
     assert downloader.deleted_hashes == []
+
+
+@pytest.mark.asyncio
+async def test_refresh_proof_verifies_absence_on_the_same_read_only_mount(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "library"
+    folder = root / "film"
+    folder.mkdir(parents=True)
+    movie = folder / "film.mkv"
+    movie.write_bytes(b"fixture")
+    mount = nas_ownership._Mount(tmp_path, "100", "nfs4", True)
+    monkeypatch.setattr(nas_ownership, "_mounts", lambda: (mount,))
+    storage = nas_ownership.SharedRemovalVerification(str(root))
+    alias = folder / "alias.mkv"
+    alias.symlink_to(movie)
+    assert await storage.capture((str(folder),), catalogue_path=str(alias), directories=True) is None
+    proof = await storage.capture((str(folder),), catalogue_path=str(movie), directories=True)
+    assert proof is not None
+    shutil.rmtree(folder)
+    assert await storage.removal_verified((str(folder),), proof)
+
+    mount = nas_ownership._Mount(tmp_path, "101", "nfs4", True)
+    assert not await storage.removal_verified((str(folder),), proof)
+    assert await storage.capture((str(folder),), catalogue_path=str(movie), directories=True) is None

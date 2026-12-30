@@ -225,6 +225,7 @@ All settings can be changed at runtime from the **Settings** tab. Environment va
 | `DRY_RUN` | `true` | Set to `false` to enable real deletions |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` |
 | `HTTP_TIMEOUT_SECONDS` | `15` | Timeout for calls to downstream services |
+| `JELLYFIN_REFRESH_SHARED_ROOT` | Unset | Shared read-only NFS library root for [path-based Jellyfin refresh](docs/SAFETY.md#jellyfin-catalogue-after-manual-cleanup) |
 | `DB_PATH` | `/config/cleanarr.db` | SQLite database path — must be on a persistent volume |
 | `CONFIG_STATE_PATH` | `/config/runtime-config.json` | Legacy runtime-config migration path |
 | `ADMIN_SHARED_TOKEN` | — | Optional static token that bypasses session auth (useful for automation) |
@@ -297,6 +298,7 @@ The easiest way is to use **Auto-configure** in the Jellyfin service editor (cli
   "notification_type": "{{json_encode NotificationType}}",
   "item_type": "{{json_encode ItemType}}",
   "item_id": "{{json_encode ItemId}}",
+  "jellyfin_server_id": {{#if_exist ServerId}}"{{json_encode ServerId}}"{{else}}null{{/if_exist}},
   "name": "{{json_encode Name}}",
   "path": null,
   "tmdb_id": {{#if_exist Provider_tmdb}}{{Provider_tmdb}}{{else}}null{{/if_exist}},

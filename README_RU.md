@@ -225,6 +225,7 @@ kubectl apply -f deploy/k8s/ingress.yaml
 | `DRY_RUN` | `true` | `false` включает фактическое удаление |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING` или `ERROR` |
 | `HTTP_TIMEOUT_SECONDS` | `15` | Таймаут запросов к подключённым сервисам |
+| `JELLYFIN_REFRESH_SHARED_ROOT` | Не задано | Общий корень медиатеки на NFS только для чтения для [сканирования пути в Jellyfin](docs/SAFETY_RU.md#медиатека-jellyfin-после-ручной-очистки) |
 | `DB_PATH` | `/config/cleanarr.db` | Путь к SQLite на постоянном хранилище |
 | `CONFIG_STATE_PATH` | `/config/runtime-config.json` | Путь миграции старой runtime-конфигурации |
 | `ADMIN_SHARED_TOKEN` | — | Необязательный привилегированный токен для автоматизации |
@@ -298,6 +299,7 @@ Transmission, Deluge и rTorrent. Профиль разрешено сохран
   "notification_type": "{{json_encode NotificationType}}",
   "item_type": "{{json_encode ItemType}}",
   "item_id": "{{json_encode ItemId}}",
+  "jellyfin_server_id": {{#if_exist ServerId}}"{{json_encode ServerId}}"{{else}}null{{/if_exist}},
   "name": "{{json_encode Name}}",
   "path": null,
   "tmdb_id": {{#if_exist Provider_tmdb}}{{Provider_tmdb}}{{else}}null{{/if_exist}},

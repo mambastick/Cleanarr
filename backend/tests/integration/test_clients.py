@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import httpx
 import pytest
 import respx
@@ -24,6 +26,20 @@ from cleanarr.infrastructure.clients import (
     SeerrClient,
     SonarrClient,
 )
+
+
+@pytest.mark.asyncio
+@respx.mock
+async def test_jellyfin_reports_exact_path_as_a_catalogue_update() -> None:
+    path = "/jellyfin/Movies/Test folder/test movie.mkv"
+    route = respx.post("http://jellyfin/Library/Media/Updated").respond(204)
+    client = JellyfinServerClient(base_url="http://jellyfin", api_key="key", timeout_seconds=5)
+    try:
+        await client.report_media_updated(path)
+    finally:
+        await client.close()
+    assert route.call_count == 1
+    assert json.loads(route.calls.last.request.content) == {"Updates": [{"Path": path}]}
 
 
 class _ChunkedArtworkStream(httpx.AsyncByteStream):

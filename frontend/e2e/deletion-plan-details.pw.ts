@@ -15,8 +15,11 @@ for (const state of [
     const config = { ...clone(runtimeConfig), ...inspectionProfiles }
     config.general.ui_language = state.language
     config.general.dry_run = false
+    const plan = clone(detailedPlan)
+    const cataloguePath = "/media/series/Example Series"
+    plan.actions[plan.actions.length - 1].details.jellyfin_refresh = { path: cataloguePath }
     const ru = state.language === "ru"
-    const api = await boot(page, { config, series: [{ ...fixtureSeries, jellyfin_series_title: "Пример сериала" }], handlers: [(request) => request.pathname === "/api/actions/delete/preview" ? { body: { generated_at: "2026-09-07T00:00:00Z", plan_hash: "fixture-plan", plan: detailedPlan } } : undefined] })
+    const api = await boot(page, { config, series: [{ ...fixtureSeries, jellyfin_series_title: "Пример сериала" }], handlers: [(request) => request.pathname === "/api/actions/delete/preview" ? { body: { generated_at: "2026-09-07T00:00:00Z", plan_hash: "fixture-plan", plan } } : undefined] })
     await page.emulateMedia({ reducedMotion: "reduce" })
     await navButton(page, ru ? "Библиотека" : "Library").click()
     await page.getByRole("tab", { name: ru ? "Сериалы" : "Series", exact: true }).click()
@@ -28,11 +31,20 @@ for (const state of [
     await expect(dialog.getByText(ru ? "Сериал целиком · все сезоны" : "Entire series · all seasons")).toBeVisible()
     await expect(dialog.getByText("Example.Series.S01.1080p.WEB-DL", { exact: true })).toBeVisible()
     await expect(dialog.getByText(ru ? "Удалить торрент из клиента и его скачанные файлы." : "Remove the torrent entry and its downloaded files.").first()).toBeVisible()
+    const readOnly = dialog.getByRole("region", { name: ru ? "Проверка медиатеки" : "Catalogue check" })
+    await expect(readOnly.getByText(ru ? "Запрос сканирования" : "Scan request")).toBeVisible()
+    await expect(readOnly.getByText(ru ? /просканировать родительскую папку/ : /may scan its parent folder/)).toBeVisible()
+    await expect(readOnly.getByText(ru ? "Путь в Jellyfin" : "Jellyfin path", { exact: true })).toBeVisible()
+    await expect(readOnly.getByText(cataloguePath, { exact: true })).toBeVisible()
+    await expect(dialog.getByRole("button", { name: ru ? "Удалить" : "Delete", exact: true })).toBeEnabled()
     const links = dialog.getByRole("link")
     for (const link of await links.all()) { await expect(link).toHaveAttribute("target", "_blank"); await expect(link).toHaveAttribute("rel", "noopener noreferrer") }
     await expect(dialog.getByRole("link", { name: /(?:Открыть карточку|View item): Seerr/ }).first()).toHaveAttribute("href", "https://seerr.example/tv/42")
     await expect(dialog.getByRole("link", { name: /(?:Открыть сервис|Open service): qBittorrent/ }).first()).toHaveAttribute("href", "https://torrent.example/")
-    await testInfo.attach(`plan-${state.name}`, { body: await page.screenshot(), contentType: "image/png" })
+    await readOnly.scrollIntoViewIfNeeded()
+    const evidence = testInfo.outputPath("catalogue-check.png")
+    await page.screenshot({ path: evidence })
+    await testInfo.attach(`plan-${state.name}`, { path: evidence, contentType: "image/png" })
     const details = dialog.locator("summary")
     await details.focus(); await page.keyboard.press("Enter")
     await expect(dialog.getByText("1".repeat(40), { exact: true })).toBeVisible()

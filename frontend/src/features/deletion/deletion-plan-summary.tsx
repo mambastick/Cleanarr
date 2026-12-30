@@ -4,16 +4,17 @@ import type { DashboardAction } from "@/lib/dashboard"
 import type { ManualDeletePreviewResponse } from "@/lib/library"
 import type { DeleteDialogCopy } from "./delete-confirmation-dialog"
 import { isExecutablePlan, actionGroup, localizedActionLabel, localizedSystemLabel, type DeletionLanguage } from "./deletion-copy"
-import { actionEffect, actionFacts, actionLink, actionTarget, blockingTorrents, displayText, planCopy, planScope, providerLinks, type InspectionLink, type InspectionService } from "./plan-presentation"
+import { actionEffect, actionFacts, actionLink, actionTarget, blockingTorrents, displayText, jellyfinRefreshPath, planCopy, planScope, providerLinks, type InspectionLink, type InspectionService } from "./plan-presentation"
 
 export function DeletionPlanSummary({ preview, language, copy, services = [] }: { preview: ManualDeletePreviewResponse; language: DeletionLanguage; copy: DeleteDialogCopy; services?: InspectionService[] }) {
   const { plan } = preview
   const c = planCopy[language]
-  const groups = plan.actions.reduce<Record<"remove" | "retain" | "attention", DashboardAction[]>>((result, action) => {
+  const groups = plan.actions.reduce<Record<ReturnType<typeof actionGroup>, DashboardAction[]>>((result, action) => {
     result[actionGroup(action)].push(action)
     return result
-  }, { remove: [], retain: [], attention: [] })
+  }, { remove: [], check: [], retain: [], attention: [] })
   const providers = providerLinks(plan)
+  const headings = { remove: c.changes, check: c.checks, retain: copy.retain, attention: copy.attention }
   return <div className="space-y-5">
     <div className="rounded-xl border border-border bg-card p-4">
       <div className="flex items-start gap-3">
@@ -26,8 +27,8 @@ export function DeletionPlanSummary({ preview, language, copy, services = [] }: 
       </div>
       <p className="mt-2 text-xs text-muted-foreground">{c.spaceUnknown}</p>
     </div>
-    {(["remove", "retain", "attention"] as const).map((group) => groups[group].length ? <section key={group} aria-label={group === "remove" ? c.changes : copy[group]} className="space-y-2">
-      <h3 className="flex items-center gap-2 text-sm font-semibold">{group === "remove" ? c.changes : copy[group]}<Badge variant="secondary">{groups[group].length}</Badge></h3>
+    {(["remove", "check", "retain", "attention"] as const).map((group) => groups[group].length ? <section key={group} aria-label={headings[group]} className="space-y-2">
+      <h3 className="flex items-center gap-2 text-sm font-semibold">{headings[group]}<Badge variant="secondary">{groups[group].length}</Badge></h3>
       <ul className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
         {groups[group].map((action, index) => <ActionTarget key={`${action.system}-${action.action}-${index}`} action={action} preview={preview} language={language} services={services} />)}
       </ul>
@@ -72,13 +73,15 @@ function ActionTarget({ action, preview, language, services }: { action: Dashboa
   const profile = displayText(action.details.downloader_name ?? action.details.client_name ?? action.details.radarr_instance_name ?? action.details.sonarr_instance_name)
   const system = localizedSystemLabel(action.system, language)
   const serviceLabel = profile?.toLowerCase().startsWith(system.toLowerCase()) ? profile : `${system}${profile ? ` · ${profile}` : ""}`
-  const path = displayText(action.details.content_path ?? action.details.path ?? action.details.download_directory)
+  const refreshPath = jellyfinRefreshPath(action)
+  const path = refreshPath ?? displayText(action.details.content_path ?? action.details.path ?? action.details.download_directory)
+  const pathLabel = refreshPath ? c.jellyfinPath : action.details.content_path ? c.dataPath : action.details.path ? c.mediaPath : c.downloadDirectory
   const link = actionLink(action, plan, services)
   const blockers = blockingTorrents(action)
   return <li className="min-w-0 space-y-2 p-3 sm:p-4">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <p className="min-w-0 text-xs text-muted-foreground [overflow-wrap:anywhere]">{serviceLabel}</p>
-      {actionGroup(action) !== "remove" ? <Badge variant="outline" className="text-[10px]">{localizedActionLabel(action, language)}</Badge> : null}
+      {actionGroup(action) !== "remove" ? <Badge variant="outline" className="text-[10px]">{refreshPath ? (language === "ru" ? "Запрос сканирования" : "Scan request") : localizedActionLabel(action, language)}</Badge> : null}
     </div>
     <p className="text-sm font-semibold leading-snug [overflow-wrap:anywhere]">{actionTarget(action, plan, language)}</p>
     <p className="text-sm leading-relaxed text-muted-foreground">{actionEffect(action, language)}</p>
@@ -87,7 +90,7 @@ function ActionTarget({ action, preview, language, services }: { action: Dashboa
       {blockers.map((torrent, index) => <dd key={`${torrent.clientId}-${torrent.hash}-${index}`} className="[overflow-wrap:anywhere]">{torrent.name ?? torrent.hash} · {c.client} {torrent.clientId}</dd>)}
     </dl> : null}
     {action.action === "delete_hash" && !displayText(action.details.torrent_name) ? <p className="text-xs text-muted-foreground">{c.noName}</p> : null}
-    {path ? <dl className="space-y-1 rounded-md bg-muted/50 px-2.5 py-2 text-xs"><dt className="text-muted-foreground">{action.details.content_path ? c.dataPath : action.details.path ? c.mediaPath : c.downloadDirectory}</dt><dd className="font-mono [overflow-wrap:anywhere]">{path}</dd></dl> : action.action === "delete_hash" ? <p className="text-xs text-muted-foreground">{c.noPath}</p> : null}
+    {path ? <dl className="space-y-1 rounded-md bg-muted/50 px-2.5 py-2 text-xs"><dt className="text-muted-foreground">{pathLabel}</dt><dd className="font-mono [overflow-wrap:anywhere]">{path}</dd></dl> : action.action === "delete_hash" ? <p className="text-xs text-muted-foreground">{c.noPath}</p> : null}
     {link ? <InspectLink link={link} language={language} /> : null}
   </li>
 }
