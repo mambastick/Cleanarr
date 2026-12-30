@@ -102,8 +102,7 @@ def _wait_http(
     raise RuntimeError(f"Service at {url} did not become ready: {last_error}")
 
 
-def _bootstrap_jellyfin() -> str:
-    base_url = "http://127.0.0.1:18096"
+def _bootstrap_jellyfin(base_url: str = "http://127.0.0.1:18096") -> str:
     _wait_http(f"{base_url}/Startup/Configuration", ready_statuses={200})
     response = httpx.get(f"{base_url}/Startup/User", timeout=15)
     response.raise_for_status()
