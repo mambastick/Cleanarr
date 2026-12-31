@@ -224,6 +224,36 @@ result is classified separately: successful applied deletions complete their
 batch child; unsafe evidence remains failed, and partial applied outcomes are
 recorded without replay.
 
+## Jellyfin catalogue after manual cleanup
+
+For a manual Arr-backed plan, Radarr or Sonarr removes the library files using
+its configured deletion and recycle-bin policy. An Arr acknowledgement may
+precede file removal. CleanArr can check the selected Jellyfin entry by ID.
+A remaining or unreadable entry is reported in the action result. Jellyfin
+updates its catalogue on a library scan.
+
+To request a scan after manual Arr cleanup, set `JELLYFIN_REFRESH_SHARED_ROOT`
+to an existing directory below the read-only NFS mount in CleanArr. It must
+represent the same library tree at the same absolute paths in Arr and Jellyfin.
+The preview binds the selected Jellyfin server, item, exact Jellyfin path and
+storage evidence. CleanArr sends `POST /Library/Media/Updated` once after checking
+physical absence of the selected movie or series folder or the exact Sonarr
+episode files. A failed or unverified refresh leaves the catalogue check available.
+On Jellyfin 10.11.11, a missing folder can make Jellyfin scan an existing parent.
+Jellyfin may skip an empty library folder and leave the catalogue entry until
+a library scan.
+
+For a Jellyfin-only deletion, a lost DELETE response triggers up to three
+reads by exact ID on the original connection within five seconds. Confirmed
+absence describes catalogue state. The outcome stays unknown if absence
+cannot be established. CleanArr sends the DELETE once and records each phase.
+Automatic replays are blocked.
+
+The webhook template includes the Jellyfin server ID. CleanArr uses it with
+the item UUID, type, and event time to associate confirmed manual cleanup with
+its notification. Deliveries without that evidence follow normal webhook
+verification. Existing templates remain accepted.
+
 ## Repetition and concurrency
 
 Completed webhook events are idempotently suppressed for seven days. An
@@ -249,7 +279,7 @@ results containing safety skips: blocked jobs fail rather than report completion
 A transient downstream/authentication failure on `delete_hash` or `delete_hashes`
 before any recorded `DELETED` action retains bounded `execution_failed` retries,
 with a fresh preflight on each attempt. Dependent `SKIPPED/downstream_error`
-placeholders, including the Jellyfin `delete_item` kept because downstream
+placeholders, including the Jellyfin catalogue check skipped because downstream
 cleanup was blocked, do not turn that failure into a safety block. A failed
 Jellyfin deletion is a mutation failure and is not automatically replayed.
 The dependency placeholder alone does not authorize retry without a recorded

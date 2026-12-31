@@ -4,7 +4,7 @@ import { actionGroup, type DeletionLanguage } from "./deletion-copy"
 
 export const planCopy = {
   en: {
-    changes: "Planned changes", torrent: "Torrent", request: "Request", issue: "Issue", media: "Media record", file: "Episode file", spaceUnknown: "Freed space: unknown",
+    changes: "Planned changes", checks: "Catalogue check", torrent: "Torrent", request: "Request", issue: "Issue", media: "Media record", file: "Episode file", spaceUnknown: "Freed space: unknown",
     movie: "Entire movie", series: "Entire series · all seasons", season: "Season", episode: "Episode", scopeUnknown: "Deletion scope unavailable",
     dataPath: "Data path", downloadDirectory: "Download directory", mediaPath: "Media path", client: "Client", instance: "Service instance", hash: "Torrent hash", identifier: "Target ID",
     noName: "The client did not provide a torrent name. Use its hash to find it.", noPath: "The plan does not include a data path.", noDetails: "No additional target details were provided.",
@@ -17,6 +17,8 @@ export const planCopy = {
     movieEffect: "Remove the movie from Radarr and delete its media files.", seriesEffect: "Remove the entire series from Sonarr and delete its media files.", fileEffect: "Delete this episode file from disk through Sonarr.",
     requestEffect: "Delete this request from Seerr. This step does not delete files.", issueEffect: "Delete this issue from Seerr. This step does not delete files.", mediaEffect: "Delete the Seerr availability record. This step does not delete files.",
     updateRequest: "Remove the selected season from this request; keep the other seasons.", unmonitorSeason: "Stop monitoring this season in Sonarr.", unmonitorEpisodes: "Stop monitoring the selected episodes in Sonarr.", jellyfinEffect: "Delete the selected item through Jellyfin, including media files it manages.",
+    jellyfinRefreshEffect: "Request a Jellyfin scan for the verified path after file removal is confirmed. Jellyfin may scan its parent folder.", jellyfinPath: "Jellyfin path",
+    jellyfinCatalogueEffect: "Check whether the item is still listed in Jellyfin after Arr cleanup. Jellyfin updates its catalogue during a library scan.",
     unknownEffect: "Review the target details. The effect of this step is not described by this version of CleanArr.",
     absent: "Already absent from this service; this step will make no change.", retained: "This step is skipped. Other steps in the plan may still affect the files.", attention: "This step could not be verified. Deletion is blocked until the plan can be checked again.",
     pack_torrent: "This torrent contains content outside the selected scope and will be kept.", shared_file: "This file is shared with other media and will be kept by this step.", seeding_policy: "The seeding policy keeps this torrent in the client for now. Check the other steps for changes to its files.",
@@ -29,7 +31,7 @@ export const planCopy = {
     technical: "Target identifiers and paths", operation: "Operation", reason: "Reason code", seasonNumber: "Season", episodeNumbers: "Episodes", episodeIds: "Episode IDs", fileId: "Episode file ID", requestId: "Request ID", issueId: "Issue ID", mediaId: "Media ID", movieId: "Movie ID", seriesId: "Series ID", jellyfinId: "Jellyfin item ID",
   },
   ru: {
-    changes: "Запланированные изменения", torrent: "Торрент", request: "Запрос", issue: "Обращение", media: "Запись медиатеки", file: "Файл эпизода", spaceUnknown: "Освобождаемое место: неизвестно",
+    changes: "Запланированные изменения", checks: "Проверка медиатеки", torrent: "Торрент", request: "Запрос", issue: "Обращение", media: "Запись медиатеки", file: "Файл эпизода", spaceUnknown: "Освобождаемое место: неизвестно",
     movie: "Фильм целиком", series: "Сериал целиком · все сезоны", season: "Сезон", episode: "Эпизод", scopeUnknown: "Область удаления не указана",
     dataPath: "Путь данных", downloadDirectory: "Папка загрузки", mediaPath: "Путь медиаматериала", client: "Клиент", instance: "Экземпляр сервиса", hash: "Хеш торрента", identifier: "ID объекта",
     noName: "Клиент не передал название торрента. Его можно найти по хешу.", noPath: "Путь данных в плане не указан.", noDetails: "Дополнительные сведения об объекте не переданы.",
@@ -42,6 +44,8 @@ export const planCopy = {
     movieEffect: "Удалить фильм из Radarr вместе с его медиафайлами.", seriesEffect: "Удалить сериал целиком из Sonarr вместе с его медиафайлами.", fileEffect: "Удалить этот файл эпизода с диска через Sonarr.",
     requestEffect: "Удалить этот запрос из Seerr. Этот шаг не удаляет файлы.", issueEffect: "Удалить это обращение из Seerr. Этот шаг не удаляет файлы.", mediaEffect: "Удалить запись о доступности из Seerr. Этот шаг не удаляет файлы.",
     updateRequest: "Убрать выбранный сезон из запроса; остальные сезоны сохранить.", unmonitorSeason: "Отключить наблюдение за этим сезоном в Sonarr.", unmonitorEpisodes: "Отключить наблюдение за выбранными эпизодами в Sonarr.", jellyfinEffect: "Удалить выбранный объект через Jellyfin, включая управляемые им медиафайлы.",
+    jellyfinRefreshEffect: "После подтверждения удаления файлов запросить сканирование указанного пути. Jellyfin может просканировать родительскую папку.", jellyfinPath: "Путь в Jellyfin",
+    jellyfinCatalogueEffect: "Проверить, осталась ли запись в Jellyfin после очистки через Arr. Jellyfin обновляет медиатеку при сканировании.",
     unknownEffect: "Проверьте сведения об объекте. Эта версия CleanArr не описывает последствия данного шага.",
     absent: "Объект уже отсутствует в этом сервисе; этот шаг ничего не изменит.", retained: "Этот шаг пропущен. Другие шаги плана всё ещё могут затронуть файлы.", attention: "Не удалось проверить этот шаг. Удаление заблокировано до повторной проверки плана.",
     pack_torrent: "Торрент содержит материалы за пределами выбранной области и будет сохранён.", shared_file: "Файл используется другими материалами и будет сохранён этим шагом.", seeding_policy: "Политика раздачи пока сохраняет торрент в клиенте. Проверьте, затронут ли его файлы другие шаги.",
@@ -91,6 +95,7 @@ export function actionTarget(action: DashboardAction, plan: DashboardProcessingR
 export function actionEffect(action: DashboardAction, language: DeletionLanguage): string {
   const c = planCopy[language]
   if (action.status === "already_absent") return c.absent
+  if (actionGroup(action) === "check") return jellyfinRefreshPath(action) ? c.jellyfinRefreshEffect : c.jellyfinCatalogueEffect
   if (actionGroup(action) !== "remove") {
     const reason = action.reason
     const reasons = { shared_path: c.shared_path, sibling_scope_unknown: c.sibling_scope_unknown, torrent_closed: c.torrent_closed, ownership_unverifiable: c.ownership_unverifiable, conflicting_identifiers: c.conflicting_identifiers, source_unverifiable: c.source_unverifiable, pack_torrent: c.pack_torrent, shared_file: c.shared_file, seeding_policy: c.seeding_policy, partial_request_retained: c.partial_request_retained, no_partial_request_cleanup: c.no_partial_request_cleanup, missing_download_history: c.missing_download_history, no_match: c.no_match, ambiguous_match: c.ambiguous_match, downstream_error: c.downstream_error }
@@ -118,6 +123,11 @@ export function blockingTorrents(action: DashboardAction): Array<{ clientId: str
   })
 }
 
+export function jellyfinRefreshPath(action: DashboardAction): string | null {
+  const target = action.details.jellyfin_refresh
+  return target && typeof target === "object" && "path" in target ? displayText(target.path) : null
+}
+
 export function actionFacts(action: DashboardAction, language: DeletionLanguage): Array<{ label: string; value: string }> {
   const c = planCopy[language]
   const labels: Record<string, string> = {
@@ -131,6 +141,8 @@ export function actionFacts(action: DashboardAction, language: DeletionLanguage)
     const rendered = Array.isArray(value) ? value.map(identifier).filter((item) => item != null).join(", ") : displayText(value) ?? identifier(value)
     return rendered ? [{ label, value: rendered }] : []
   })
+  const refreshPath = jellyfinRefreshPath(action)
+  if (refreshPath) facts.push({ label: c.jellyfinPath, value: refreshPath })
   return [...facts, ...blockingTorrents(action).map((torrent) => ({ label: c.blockingTorrent, value: `${torrent.name ?? c.torrent} · ${c.client} ${torrent.clientId} · ${torrent.hash}` }))]
 }
 

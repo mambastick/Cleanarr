@@ -100,6 +100,8 @@ from cleanarr.application.deletion_jobs import (
     validate_plan_confirmation,
 )
 from cleanarr.application.downloads import DownloadsService, NullDownloaderFleet, collect_arr_history_evidence
+from cleanarr.application.jellyfin_deletion import correlate_manual_jellyfin_webhook
+from cleanarr.application.jellyfin_refresh import bind_manual_refresh
 from cleanarr.application.library import (
     LibraryArtworkError,
     LibraryCursorError,
@@ -124,6 +126,7 @@ from cleanarr.infrastructure.clients import NullJellyfinServerClient, NullRadarr
 from cleanarr.infrastructure.container import ServiceContainer
 from cleanarr.infrastructure.deletion_repository import SQLiteDeletionRepository
 from cleanarr.infrastructure.downloads_repository import DownloadsRepository
+from cleanarr.infrastructure.nas_ownership import SharedRemovalVerification
 from cleanarr.infrastructure.oidc import (
     OIDCError,
     create_pkce_challenge,
@@ -518,6 +521,11 @@ def create_app(*, container: ServiceContainer | None = None) -> FastAPI:
         is_dry_run=lambda: resolved_container.config.general.dry_run,
         activity_recorder=activity_store,
         config=lambda: resolved_container.config,
+        refresh_storage=(
+            SharedRemovalVerification(settings.jellyfin_refresh_shared_root)
+            if settings.jellyfin_refresh_shared_root
+            else None
+        ),
     )
     deletion_jobs = ManualDeletionJobService(
         manual_deletion_service.resolve,
@@ -585,7 +593,7 @@ def create_app(*, container: ServiceContainer | None = None) -> FastAPI:
             if own_container:
                 await resolved_container.close()
 
-    app = FastAPI(title="CleanArr", version="2.1.2", lifespan=lifespan)
+    app = FastAPI(title="CleanArr", version="2.1.3", lifespan=lifespan)
     app.state.container = resolved_container
     app.state.activity_store = activity_store
     app.state.webhook_attempt_store = webhook_attempt_store
@@ -1608,6 +1616,9 @@ def create_app(*, container: ServiceContainer | None = None) -> FastAPI:
         service = cast(CascadeDeletionService, request.app.state.container.service)
 
         async def process_and_record(event: MediaDeletionEvent) -> ProcessingResult:
+            echo = await correlate_manual_jellyfin_webhook(event, activity_store.recent_results)
+            if echo is not None:
+                return echo
             result = await service.process(event)
             await request.app.state.activity_store.record(result)
             return result
@@ -2087,7 +2098,7 @@ def create_app(*, container: ServiceContainer | None = None) -> FastAPI:
                 ) from exc
             except (ManualDeletionValidationError, ManualDeletionNotFoundError) as exc:
                 raise _manual_deletion_transport_error(exc) from exc
-            return await manual_deletion_service.execute(payload, event)
+            return await manual_deletion_service.execute(payload, bind_manual_refresh(event, plan))
 
     @app.get("/{full_path:path}", include_in_schema=False)
     async def spa(full_path: str) -> FileResponse:

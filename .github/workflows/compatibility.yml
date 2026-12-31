@@ -42,3 +42,47 @@ jobs:
 
       - name: Rehearse upgrade and rollback
         run: python compatibility/rehearse_upgrade.py cleanarr:compatibility-candidate
+
+  jellyfin-refresh:
+    name: Path refresh on read-only NFS
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/pyproject.toml
+
+      - name: Install fixture dependencies
+        run: |
+          python -m pip install --disable-pip-version-check --editable ./backend
+          sudo apt-get update
+          sudo apt-get install --yes ffmpeg nfs-common nfs-kernel-server
+
+      - name: Verify Jellyfin path refresh on an isolated read-only NFS mount
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture=$(mktemp -d "${RUNNER_TEMP}/cleanarr-jellyfin-nfs.XXXXXXXX")
+          export TMPDIR="${fixture}"
+          export_root="${fixture}/export"
+          mount_root="${fixture}/client"
+          mkdir "${export_root}" "${mount_root}"
+          cleanup() {
+            if mountpoint --quiet "${mount_root}"; then
+              sudo umount "${mount_root}"
+            fi
+            sudo exportfs -u "127.0.0.1:${export_root}" || true
+          }
+          trap cleanup EXIT
+          sudo systemctl start nfs-server.service
+          sudo exportfs -i -o "rw,sync,no_subtree_check,all_squash,anonuid=$(id -u),anongid=$(id -g)" "127.0.0.1:${export_root}"
+          sudo mount -t nfs -o ro,vers=4,actimeo=0 "127.0.0.1:${export_root}" "${mount_root}"
+          findmnt --noheadings --output FSTYPE,VFS-OPTIONS --mountpoint "${mount_root}"
+          PYTHONPATH="${GITHUB_WORKSPACE}/backend/src" python compatibility/jellyfin_refresh.py "${export_root}" "${mount_root}"

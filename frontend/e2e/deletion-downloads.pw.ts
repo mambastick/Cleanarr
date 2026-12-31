@@ -255,3 +255,42 @@ for (const state of [
     await testInfo.attach("Retained torrent audit evidence", { path: screenshot, contentType: "image/png" })
   })
 }
+
+test("background tasks report the Jellyfin catalogue state and a lost DELETE response", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.emulateMedia({ colorScheme: "dark" })
+  const activeJobs: Record<string, unknown>[] = [{ ...job }, { ...job, id: "direct", display_name: "Direct movie" }]
+  await boot(page, { jobs: activeJobs })
+  await page.emulateMedia({ reducedMotion: "reduce" })
+  await page.getByRole("button", { name: "Background tasks" }).click()
+  const drawer = page.getByRole("dialog", { name: "Background tasks" })
+
+  activeJobs.splice(0, 2, {
+    ...job,
+    status: "completed",
+    phase: "completed",
+    progress_percent: 100,
+    result: { ...safePlan, actions: [
+      { ...safePlan.actions[0], status: "deleted" },
+      { system: "jellyfin", action: "check_jellyfin_catalogue", status: "skipped", reason: "jellyfin_catalogue_pending", details: { jellyfin_refresh_outcome: "requested" } },
+    ] },
+  }, {
+    ...job,
+    id: "direct",
+    display_name: "Direct movie",
+    status: "failed",
+    phase: "failed",
+    error_code: "execution_failed",
+    result: { ...safePlan, status: "partial_failure", actions: [
+      { system: "jellyfin", action: "delete_item", status: "failed", reason: "jellyfin_delete_outcome_unknown", details: { delete_outcome: "timeout", catalogue_state: "present" } },
+    ] },
+  })
+  await expect(drawer.getByText("Jellyfin received the scan request. The catalogue can take time to update.")).toBeVisible()
+  await expect(drawer.getByText("The Jellyfin delete request timed out. CleanArr could not confirm that the item is absent.")).toBeVisible()
+  expect(await drawer.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true)
+  const evidence = testInfo.outputPath("jellyfin-outcomes.png")
+  await page.screenshot({ path: evidence })
+  await testInfo.attach("jellyfin-outcomes", { path: evidence, contentType: "image/png" })
+  await page.keyboard.press("Escape")
+  await expect(drawer).toBeHidden()
+})

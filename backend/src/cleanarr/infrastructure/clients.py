@@ -61,6 +61,7 @@ from cleanarr.domain import (
     TorrentState,
 )
 from cleanarr.domain.config import TorrentRemovalPolicy
+from cleanarr.domain.errors import JellyfinDeleteResponseLost
 from cleanarr.domain.seeding import TorrentSeedingStatus, seeding_policy_skip_reason
 
 _CONTROL_VERIFICATION_DELAYS = (0.0, 0.05, 0.1, 0.2, 0.4, 0.8)
@@ -434,6 +435,7 @@ class JsonServiceClient:
             raise ExternalServiceError(
                 self._system,
                 f"{self._system} returned unexpected status {response.status_code}.",
+                status_code=response.status_code,
             )
         if response.status_code == 204 or not response.content:
             return None
@@ -1660,6 +1662,11 @@ class JellyfinServerClient(JsonServiceClient):
         payload = await self._request("GET", "/System/Info")
         return str(payload.get("Version") or "unknown") if isinstance(payload, dict) else "unknown"
 
+    async def get_server_id(self) -> str | None:
+        payload = await self._request("GET", "/System/Info")
+        server_id = payload.get("Id") if isinstance(payload, dict) else None
+        return server_id if isinstance(server_id, str) else None
+
     async def find_items(
         self,
         *,
@@ -1676,7 +1683,7 @@ class JellyfinServerClient(JsonServiceClient):
             request_kwargs["headers"] = {"Accept-Language": accept_language}
         params: dict[str, Any] = {
             "Recursive": "true",
-            "Fields": "ProviderIds,ParentId,IndexNumber",
+            "Fields": "ProviderIds,ParentId,IndexNumber,Path",
             "EnableTotalRecordCount": "true",
             # Never let Jellyfin hide collection members behind BoxSet rows.
             "CollapseBoxSetItems": "false",
@@ -1899,6 +1906,7 @@ class JellyfinServerClient(JsonServiceClient):
                 if isinstance(item.get("ParentId") or item.get("SeriesId"), str)
                 else None
             ),
+            path=item["Path"] if isinstance(item.get("Path"), str) else None,
             season_number=(
                 item.get("IndexNumber")
                 if isinstance(item.get("IndexNumber"), int) and not isinstance(item.get("IndexNumber"), bool)
@@ -2090,10 +2098,24 @@ class JellyfinServerClient(JsonServiceClient):
             )
         return tuple(observations)
 
+    async def report_media_updated(self, path: str) -> None:
+        """Queue path-based catalogue refresh on this Jellyfin server."""
+        await self._request(
+            "POST", "/Library/Media/Updated", json={"Updates": [{"Path": path}]}, expected_statuses={204}
+        )
+
     async def delete_item(self, item_id: str) -> None:
         if not isinstance(item_id, str) or not item_id.strip() or len(item_id) > 256:
             raise ResourceNotFoundError("jellyfin", "Jellyfin item was not found.")
-        await self._request("DELETE", f"/Items/{quote(item_id, safe='')}", expected_statuses={200, 204, 404})
+        try:
+            await self._request("DELETE", f"/Items/{quote(item_id, safe='')}", expected_statuses={200, 204})
+        except ExternalServiceError as exc:
+            cause = exc.__cause__
+            if exc.status_code in {408, 504} or isinstance(cause, (httpx.ReadTimeout, httpx.WriteTimeout)):
+                raise JellyfinDeleteResponseLost("timeout", status_code=exc.status_code) from exc
+            if isinstance(cause, (httpx.ReadError, httpx.WriteError, httpx.RemoteProtocolError)):
+                raise JellyfinDeleteResponseLost("transport_error") from exc
+            raise
 
     async def list_plugins(self) -> list[dict[str, Any]]:
         """Return the list of installed Jellyfin plugins."""
@@ -2196,6 +2218,9 @@ class NullJellyfinServerClient:
     async def get_version(self) -> str:
         return "not configured"
 
+    async def get_server_id(self) -> str | None:
+        return None
+
     async def find_items(
         self,
         *,
@@ -2229,6 +2254,9 @@ class NullJellyfinServerClient:
         self, *, user_id: str, item_ids: tuple[str, ...], accept_language: str | None = None
     ) -> tuple[PlaybackObservation, ...]:
         return ()
+
+    async def report_media_updated(self, path: str) -> None:
+        raise ExternalServiceError("jellyfin", "Jellyfin is not configured.")
 
     async def delete_item(self, item_id: str) -> None:
         return None

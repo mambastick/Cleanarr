@@ -42,6 +42,7 @@ from cleanarr.application.deletion_persistence import (
     DeletionRepositoryPort,
     DestructiveIdempotencyRecord,
 )
+from cleanarr.application.jellyfin_refresh import bind_manual_refresh
 from cleanarr.application.manual_deletion import ManualDeletionResolutionError
 from cleanarr.domain import ActionStatus, FailureReason, ItemType, MediaDeletionEvent, OverallStatus
 from cleanarr.redaction import redact_sensitive_text
@@ -394,7 +395,9 @@ class ManualDeletionBatchService:
                         child.completed_at = datetime.now(UTC)
                         await asyncio.to_thread(self._repository.save_batch, batch)
                         continue
-                    result = await self._runner(child.request, verified_event, ignore_progress)
+                    assert fresh.plan is not None
+                    event = bind_manual_refresh(verified_event, fresh.plan)
+                    result = await self._runner(child.request, event, ignore_progress)
             except asyncio.CancelledError:
                 raise
             except DeletionExecutionFailure:

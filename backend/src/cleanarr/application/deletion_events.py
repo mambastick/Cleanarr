@@ -112,6 +112,8 @@ def event_key_for(event: MediaDeletionEvent) -> str:
         "episode_end_number": event.episode_end_number,
         "occurred_at": _json_datetime(event.occurred_at),
     }
+    if event.jellyfin_server_id:
+        payload["jellyfin_server_id"] = event.jellyfin_server_id
     canonical = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True).encode()
     return hashlib.sha256(canonical).hexdigest()
 

@@ -1,4 +1,4 @@
-import type { DashboardAction } from "@/lib/dashboard"
+import type { DashboardAction, DashboardProcessingResult } from "@/lib/dashboard"
 
 export type ActivityLanguage = "en" | "ru"
 
@@ -41,6 +41,26 @@ const ACTION_LABELS: Record<string, readonly [string, string]> = {
   delete_issue: ["Remove issue", "Удаление обращения"],
   delete_media: ["Remove media record", "Удаление записи медиатеки"],
   delete_item: ["Remove library item", "Удаление из медиатеки"],
+  check_jellyfin_catalogue: ["Check the library catalogue", "Проверка медиатеки"],
+  correlate_manual_deletion: ["Match manual cleanup", "Связь с ручной очисткой"],
+}
+
+const JELLYFIN_OUTCOME_COPY: Record<string, readonly [string, string]> = {
+  jellyfin_catalogue_pending: ["The item is still listed in Jellyfin. The catalogue updates during a library scan.", "Запись ещё видна в Jellyfin. Медиатека обновится при сканировании."],
+  jellyfin_catalogue_unverified: ["CleanArr could not check the Jellyfin catalogue.", "CleanArr не смог проверить медиатеку Jellyfin."],
+  jellyfin_delete_outcome_unknown: ["Jellyfin’s delete response was lost. CleanArr could not confirm that the item is absent.", "Ответ Jellyfin на удаление потерян. CleanArr не смог подтвердить отсутствие записи."],
+  jellyfin_absent_after_response_loss: ["Jellyfin’s delete response was lost. A later check confirmed the item is absent from the catalogue.", "Ответ Jellyfin на удаление потерян. Повторная проверка подтвердила отсутствие записи в медиатеке."],
+}
+
+const JELLYFIN_REFRESH_COPY: Record<string, readonly [string, string]> = {
+  requested: ["Jellyfin received the scan request. The catalogue can take time to update.", "Jellyfin принял запрос на сканирование. Обновление медиатеки может занять время."],
+  not_verified: ["The scan request was skipped because file removal or the Jellyfin path could not be verified.", "Запрос сканирования пропущен. Не удалось подтвердить удаление файлов или путь в Jellyfin."],
+  unavailable: ["CleanArr could not confirm that Jellyfin received the scan request.", "CleanArr не смог подтвердить, что Jellyfin получил запрос на сканирование."],
+}
+
+const JELLYFIN_TIMEOUT_COPY: Record<string, readonly [string, string]> = {
+  jellyfin_delete_outcome_unknown: ["The Jellyfin delete request timed out. CleanArr could not confirm that the item is absent.", "Истекло время ожидания ответа Jellyfin. CleanArr не смог подтвердить отсутствие записи."],
+  jellyfin_absent_after_response_loss: ["The Jellyfin delete request timed out. A later check confirmed the item is absent from the catalogue.", "Истекло время ожидания ответа Jellyfin. Повторная проверка подтвердила отсутствие записи в медиатеке."],
 }
 
 const REASON_COPY: Record<string, readonly [string, string]> = {
@@ -130,10 +150,32 @@ export function actionTitle(action: DashboardAction, language: ActivityLanguage)
   return `${system} · ${actionName}`
 }
 
+export function jellyfinOutcomeDescription(result: DashboardProcessingResult | null, language: ActivityLanguage) {
+  const action = result?.actions.find((entry) => jellyfinActionOutcome(entry, language))
+  return action ? jellyfinActionOutcome(action, language) : undefined
+}
+
 export function actionDescription(action: DashboardAction, language: ActivityLanguage) {
+  const jellyfinOutcome = jellyfinActionOutcome(action, language)
+  if (jellyfinOutcome) return jellyfinOutcome
   const reason = action.reason ? localizedPair(language, REASON_COPY[action.reason]) : undefined
   if (reason) return reason
+  if (action.action === "check_jellyfin_catalogue" && action.status === "already_absent") {
+    return language === "ru" ? "Записи больше нет в медиатеке Jellyfin." : "The item is absent from the Jellyfin catalogue."
+  }
   return STATUS_COPY[language][action.status]
+}
+
+function jellyfinActionOutcome(action: DashboardAction, language: ActivityLanguage) {
+  if (action.system !== "jellyfin") return undefined
+  const refreshOutcome = action.details.jellyfin_refresh_outcome
+  if (action.status !== "already_absent" && typeof refreshOutcome === "string" && Object.hasOwn(JELLYFIN_REFRESH_COPY, refreshOutcome)) {
+    return localizedPair(language, JELLYFIN_REFRESH_COPY[refreshOutcome])
+  }
+  if (!action.reason) return undefined
+  const reason = action.reason
+  const timeout = action.details.delete_outcome === "timeout" ? JELLYFIN_TIMEOUT_COPY[reason] : undefined
+  return localizedPair(language, timeout ?? JELLYFIN_OUTCOME_COPY[reason])
 }
 
 export function actionSummaryLabel(status: string, count: number, language: ActivityLanguage) {
